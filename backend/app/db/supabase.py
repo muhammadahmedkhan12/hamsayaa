@@ -83,6 +83,21 @@ class DatabaseService:
             logger.error(f"Error looking up resident by phone: {e}")
             return None
 
+    def get_resident_by_id(self, resident_id: str):
+        """
+        Fast indexed resident lookup by UUID.
+        """
+        if not self.client or not resident_id:
+            return None
+        try:
+            res = self.client.table("residents").select("*").eq("id", resident_id).execute()
+            if res.data and len(res.data) > 0:
+                return res.data[0]
+            return None
+        except Exception as e:
+            logger.error(f"Error looking up resident by ID: {e}")
+            return None
+
     def create_resident(self, resident_data: dict):
         if not self.client:
             return None

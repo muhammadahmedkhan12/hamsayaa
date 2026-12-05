@@ -997,4 +997,73 @@ export async function fetchResidentBillingHistory(residentId, societyId = 'a1b2c
   return null;
 }
 
+// VISITOR PASSES API
+export async function fetchVisitorPasses(societyId = 'a1b2c3d4-e5f6-7890-abcd-111111111111', activeOnly = false) {
+  try {
+    const res = await fetch(`${API_BASE}/visitor-passes?society_id=${societyId}&active_only=${activeOnly}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return data.passes || [];
+    }
+  } catch (err) {
+    console.warn('Backend API unreachable, using local fallback visitor passes:', err);
+  }
+  return [];
+}
+
+export async function createVisitorPassApi(payload) {
+  try {
+    const res = await fetch(`${API_BASE}/visitor-passes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+    const errData = await res.json().catch(() => ({}));
+    return { status: 'error', message: errData.detail || 'Failed to create visitor pass' };
+  } catch (err) {
+    console.warn('API error creating visitor pass:', err);
+    return { status: 'error', message: 'Unable to reach backend server' };
+  }
+}
+
+export async function verifyVisitorPassApi(passCode, societyId = 'a1b2c3d4-e5f6-7890-abcd-111111111111') {
+  try {
+    const res = await fetch(`${API_BASE}/visitor-passes/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ pass_code: passCode, society_id: societyId }),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+    const errData = await res.json().catch(() => ({}));
+    return { status: 'error', message: errData.detail || 'Verification failed' };
+  } catch (err) {
+    console.warn('API error verifying visitor pass:', err);
+    return { status: 'error', message: 'Unable to reach backend server' };
+  }
+}
+
+export async function deleteVisitorPassApi(passId, societyId = 'a1b2c3d4-e5f6-7890-abcd-111111111111') {
+  try {
+    const res = await fetch(`${API_BASE}/visitor-passes/${passId}?society_id=${societyId}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+    const errData = await res.json().catch(() => ({}));
+    return { status: 'error', message: errData.detail || 'Failed to cancel pass' };
+  } catch (err) {
+    console.warn('API error deleting visitor pass:', err);
+    return { status: 'error', message: 'Unable to reach backend server' };
+  }
+}
+
 

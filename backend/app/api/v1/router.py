@@ -11,7 +11,8 @@ from app.api.v1.endpoints import (
     amenities,
     settings,
     test_whatsapp,
-    auth
+    auth,
+    visitor_passes
 )
 
 api_router = APIRouter()
@@ -30,4 +31,5 @@ api_router.include_router(employees.router, prefix="/employees", tags=["Employee
 api_router.include_router(assets.router, prefix="/assets", tags=["Assets"])
 api_router.include_router(amenities.router, prefix="/amenities", tags=["Amenities"])
 api_router.include_router(settings.router, prefix="/settings", tags=["Settings"])
+api_router.include_router(visitor_passes.router, prefix="/visitor-passes", tags=["Visitor Passes"])
 
