@@ -1,7 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { 
-  Search, 
   Bell, 
   ShieldCheck, 
   LayoutDashboard,
@@ -62,15 +61,6 @@ export default function Navbar() {
             <Building2 className="w-3.5 h-3.5 text-brand-500" />
             <span className="text-xs font-semibold text-navy">Lakeview Apartments</span>
           </div>
-        </div>
-
-        {/* Center: Global Quick Search Input */}
-        <div className="flex-1 max-w-md bg-slate-50 px-3.5 py-1.5 rounded-lg border border-slate-200 focus-within:border-navy focus-within:ring-1 focus-within:ring-navy transition-all">
-          <input
-            type="text"
-            placeholder="Search unit, vehicle plate, pass code..."
-            className="bg-transparent text-xs text-slate-800 placeholder-slate-400 focus:outline-none w-full"
-          />
         </div>
 
         {/* Right: Notification & Profile */}
