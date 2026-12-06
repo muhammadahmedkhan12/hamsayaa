@@ -733,22 +733,35 @@ async function initializeBookingForm() {
     if (!response.ok || !config.site_key) throw new Error();
     await new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-      const timer = window.setTimeout(reject, 12000);
-      script.onload = () => { window.clearTimeout(timer); resolve(); };
-      script.onerror = () => { window.clearTimeout(timer); reject(); };
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onBookingTurnstileLoad';
+      const timer = window.setTimeout(() => {
+        script.remove();
+        reject(new Error('Turnstile did not load in time'));
+      }, 12000);
+      window.onBookingTurnstileLoad = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      script.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error('Turnstile could not be downloaded'));
+      };
       document.head.append(script);
     });
-    window.turnstile.ready(() => {
-      bookingWidget = window.turnstile.render('#booking-challenge', {
-        sitekey: config.site_key, action: 'booking', size: 'flexible',
-        callback: token => { bookingToken = token; bookingError(''); },
-        'expired-callback': () => { bookingToken = ''; },
-        'error-callback': () => { bookingToken = ''; bookingError('The spam check did not load. Refresh the page to try again.'); },
-      });
-      document.getElementById('booking-submit').disabled = false;
+    bookingWidget = window.turnstile.render('#booking-challenge', {
+      sitekey: config.site_key, action: 'booking', size: 'flexible',
+      callback: token => { bookingToken = token; bookingError(''); },
+      'expired-callback': () => { bookingToken = ''; },
+      'error-callback': code => {
+        bookingToken = '';
+        console.warn('Booking spam check failed:', code);
+        bookingError('The spam check did not load. Refresh the page to try again.');
+        return true;
+      },
     });
-  } catch {
+    document.getElementById('booking-submit').disabled = false;
+  } catch (error) {
+    console.warn('Could not initialize the booking form:', error);
     bookingError('Online booking is unavailable right now. Please use the contact email on this page.');
   }
 }
