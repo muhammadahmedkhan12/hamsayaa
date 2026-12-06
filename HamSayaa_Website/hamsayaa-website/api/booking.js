@@ -70,6 +70,15 @@ module.exports = async function booking(req, res) {
       return reject(422, 'Review the form fields and try again.');
     }
     if (reply.status === 409) return reject(409, 'This attempt conflicts with an earlier request. Contact HamSayaa if you already submitted it.');
+    if (reply.status === 503 && result.detail === 'Spam verification is temporarily unavailable. Please retry.') {
+      return reject(503, 'The spam check is temporarily unavailable. Please try again.');
+    }
+    if (reply.status === 503 && result.detail === 'Portal data is temporarily unavailable.') {
+      return reject(503, 'Booking storage is temporarily unavailable. Please try again with the same details.');
+    }
+    if (reply.status === 503 && result.detail === 'Portal configuration is incomplete.') {
+      return reject(503, 'The booking service setup is incomplete. Please use the contact email on this page.');
+    }
     return reject(503, 'We could not confirm your request. Try again with the same details.');
   } catch { return reject(503, 'We could not confirm your request. Try again with the same details.'); }
 };
