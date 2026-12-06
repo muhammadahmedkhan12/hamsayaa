@@ -712,18 +712,130 @@ function toggleMobileMenu() {
   document.getElementById('mobile-menu').classList.toggle('hidden');
 }
 
-function submitContactForm(e) {
-  e.preventDefault();
-  document.getElementById('contact-form').classList.add('hidden');
-  document.getElementById('contact-success').classList.remove('hidden');
-  showToast('Demo request submitted! We will contact you shortly.');
+const bookingEndpoint = '/api/booking';
+const bookingStorageKey = 'hamsayaa-booking-attempt';
+let bookingAttempt;
+let bookingWidget;
+let bookingToken = '';
+let bookingBusy = false;
+let bookingComplete = false;
+
+function bookingError(message) {
+  const error = document.getElementById('booking-error');
+  error.textContent = message;
+  error.classList.toggle('hidden', !message);
+}
+
+async function initializeBookingForm() {
+  try {
+    const response = await fetch(bookingEndpoint, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    const config = await response.json();
+    if (!response.ok || !config.site_key) throw new Error();
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      const timer = window.setTimeout(reject, 12000);
+      script.onload = () => { window.clearTimeout(timer); resolve(); };
+      script.onerror = () => { window.clearTimeout(timer); reject(); };
+      document.head.append(script);
+    });
+    window.turnstile.ready(() => {
+      bookingWidget = window.turnstile.render('#booking-challenge', {
+        sitekey: config.site_key, action: 'booking', size: 'flexible',
+        callback: token => { bookingToken = token; bookingError(''); },
+        'expired-callback': () => { bookingToken = ''; },
+        'error-callback': () => { bookingToken = ''; bookingError('The spam check did not load. Refresh the page to try again.'); },
+      });
+      document.getElementById('booking-submit').disabled = false;
+    });
+  } catch {
+    bookingError('Online booking is unavailable right now. Please use the contact email on this page.');
+  }
+}
+
+async function bookingKey(details) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(details)));
+  const fingerprint = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  try { bookingAttempt ||= JSON.parse(sessionStorage.getItem(bookingStorageKey)); } catch { /* Storage can be disabled. */ }
+  if (bookingAttempt?.fingerprint !== fingerprint) bookingAttempt = { fingerprint, key: crypto.randomUUID() };
+  try { sessionStorage.setItem(bookingStorageKey, JSON.stringify(bookingAttempt)); } catch { /* Retain the in-page retry key. */ }
+  return bookingAttempt.key;
+}
+
+async function submitContactForm(event) {
+  event.preventDefault();
+  if (bookingBusy || bookingComplete) return;
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  if (!bookingToken) {
+    bookingError('Complete the spam check before submitting.');
+    return;
+  }
+  const formData = new FormData(form);
+  const value = name => String(formData.get(name) ?? '').trim();
+  const phone = value('phone');
+  if (!/^\+?[0-9 ()-]+$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))) {
+    bookingError('Enter a valid phone number with 7 to 15 digits.');
+    form.elements.phone.focus();
+    return;
+  }
+  const details = {
+    name: value('name'), email: value('email'), phone, society: value('society'), location: value('location'),
+    role: value('role') || null, unit_count: value('unit_count') ? Number(value('unit_count')) : null,
+    requirements: value('requirements'),
+  };
+  const button = document.getElementById('booking-submit');
+  const label = document.getElementById('booking-submit-label');
+  bookingBusy = true;
+  button.disabled = true;
+  form.setAttribute('aria-busy', 'true');
+  label.textContent = 'Submitting…';
+  bookingError('');
+  try {
+    const key = await bookingKey(details);
+    const response = await fetch(bookingEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({ ...details, turnstile_token: bookingToken }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      bookingError(result.message || 'We could not confirm your request. Try submitting again.');
+      return;
+    }
+    if (result.accepted !== true || !/^HS-[A-F0-9]{32}$/.test(result.reference)) throw new Error();
+    bookingComplete = true;
+    document.getElementById('booking-reference').textContent = result.reference;
+    form.classList.add('hidden');
+    const success = document.getElementById('contact-success');
+    success.classList.remove('hidden');
+    success.focus();
+  } catch {
+    bookingError('We could not confirm your request. Check your connection and try again with the same details.');
+  } finally {
+    bookingToken = '';
+    if (!bookingComplete) window.turnstile.reset(bookingWidget);
+    bookingBusy = false;
+    form.removeAttribute('aria-busy');
+    button.disabled = false;
+    label.textContent = 'Request Society Demo';
+  }
 }
 
 function resetContactForm() {
-  document.getElementById('contact-form').reset();
+  const form = document.getElementById('contact-form');
+  form.reset();
+  bookingComplete = false;
+  bookingAttempt = undefined;
+  try { sessionStorage.removeItem(bookingStorageKey); } catch { /* Storage can be disabled. */ }
+  window.turnstile.reset(bookingWidget);
   document.getElementById('contact-success').classList.add('hidden');
-  document.getElementById('contact-form').classList.remove('hidden');
+  form.classList.remove('hidden');
+  form.elements.society.focus();
 }
+
+void initializeBookingForm();
 
 let toastTimer;
 function showToast(msg) {
