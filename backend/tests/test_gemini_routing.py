@@ -13,19 +13,19 @@ class GeminiRoutingTests(IsolatedAsyncioTestCase):
         self.generate = Mock()
         self.engine.client = SimpleNamespace(models=SimpleNamespace(generate_content=self.generate))
 
-    def test_default_and_older_aliases_try_gemini_36_first(self):
+    def test_default_and_older_aliases_try_flash_lite_first(self):
         for name in ("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-flash-latest", "gemini-3-flash-preview"):
             with self.subTest(name=name), patch.object(settings, "GEMINI_MODEL", name):
                 self.assertEqual(
                     settings.gemini_model_candidates,
-                    ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
+                    ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"],
                 )
 
     def test_explicit_additional_model_is_a_fallback(self):
         with patch.object(settings, "GEMINI_MODEL", "models/gemini-custom"):
             self.assertEqual(
                 settings.gemini_model_candidates,
-                ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-custom"],
+                ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-custom"],
             )
 
     async def test_failed_model_is_skipped_on_the_next_request(self):
@@ -36,12 +36,12 @@ class GeminiRoutingTests(IsolatedAsyncioTestCase):
         with patch.object(settings, "GEMINI_MODEL", "gemini-3.6-flash"):
             self.assertEqual(await self.engine._generate("text", "Hello", diagnostics=diagnostics), {"action": "reply"})
             self.assertEqual(await self.engine._generate("audio", ["audio"]), "hello")
-        self.assertEqual(diagnostics["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(diagnostics["model"], "gemini-3.8-flash")
         self.assertGreaterEqual(diagnostics["latency_ms"], 0)
         self.assertEqual(diagnostics["attempts"][0]["status"], 404)
-        self.assertEqual(self.generate.call_args_list[0].kwargs["config"].thinking_config.thinking_level, "LOW")
+        self.assertEqual(self.generate.call_args_list[1].kwargs["config"].thinking_config.thinking_level, "LOW")
         self.assertEqual([call.kwargs["model"] for call in self.generate.call_args_list],
-                         ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"])
+                         ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.8-flash"])
 
     async def test_invalid_json_falls_back_without_disabling_the_model(self):
         self.generate.side_effect = [
@@ -52,4 +52,4 @@ class GeminiRoutingTests(IsolatedAsyncioTestCase):
         with patch.object(settings, "GEMINI_MODEL", "gemini-3.6-flash"):
             self.assertEqual(await self.engine._generate("image", ["image"]), {"image_type": "irrelevant"})
             self.assertEqual(await self.engine._generate("text", "Hello"), {"action": "reply"})
-        self.assertEqual(self.generate.call_args.kwargs["model"], "gemini-3.6-flash")
+        self.assertEqual(self.generate.call_args.kwargs["model"], "gemini-3.5-flash-lite")

@@ -1,8 +1,8 @@
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
-GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash")
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Hamsayaa Backend Webhook Engine"
