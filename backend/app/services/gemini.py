@@ -323,13 +323,20 @@ class GeminiEngine:
             system_instruction=system_instruction,
             response_mime_type="application/json" if wants_json else None,
         )
+        attempts = []
+        if diagnostics is not None:
+            diagnostics["attempts"] = attempts
         for model in settings.gemini_model_candidates:
             started = monotonic()
             if self._model_retry_after.get(model, 0) > started:
+                attempts.append({"model": model, "outcome": "cooldown"})
                 continue
+            model_config = config
+            if operation != "image" and model in {"gemini-3.6-flash", "gemini-3.8-flash"}:
+                model_config = config.model_copy(update={"thinking_config": types.ThinkingConfig(thinking_level="LOW")})
             try:
                 response = await asyncio.to_thread(
-                    self.client.models.generate_content, model=model, contents=contents, config=config,
+                    self.client.models.generate_content, model=model, contents=contents, config=model_config,
                 )
                 output = (response.text or "").strip() if response else ""
                 result = json.loads(output) if wants_json and output else output
@@ -337,19 +344,25 @@ class GeminiEngine:
                     latency_ms = round((monotonic() - started) * 1000)
                     print(f"--> [Gemini {operation}] model={model} latency_ms={latency_ms}")
                     if diagnostics is not None:
+                        attempts.append({"model": model, "outcome": "success", "latency_ms": latency_ms})
                         diagnostics.update(model=model, latency_ms=latency_ms)
                     return result
+                attempts.append({"model": model, "outcome": "unusable_response"})
                 logger.warning("Gemini %s returned no usable output model=%s", operation, model)
             except Exception as exc:
                 status = getattr(exc, "code", None)
+                latency_ms = round((monotonic() - started) * 1000)
+                attempts.append({
+                    "model": model, "outcome": type(exc).__name__, "status": status, "latency_ms": latency_ms,
+                })
                 # A malformed request or response can affect only this input.
                 if status in {403, 404}:
                     self._model_retry_after[model] = monotonic() + 600
                 elif status in {429, 500, 502, 503, 504} or isinstance(exc, httpx.TransportError):
                     self._model_retry_after[model] = monotonic() + 60
                 logger.warning(
-                    "Gemini %s failed model=%s status=%s error=%s latency_ms=%.0f",
-                    operation, model, status, type(exc).__name__, (monotonic() - started) * 1000,
+                    "Gemini %s failed model=%s status=%s error=%s latency_ms=%s",
+                    operation, model, status, type(exc).__name__, latency_ms,
                 )
         return None
 

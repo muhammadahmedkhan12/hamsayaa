@@ -38,6 +38,8 @@ class GeminiRoutingTests(IsolatedAsyncioTestCase):
             self.assertEqual(await self.engine._generate("audio", ["audio"]), "hello")
         self.assertEqual(diagnostics["model"], "gemini-3.5-flash-lite")
         self.assertGreaterEqual(diagnostics["latency_ms"], 0)
+        self.assertEqual(diagnostics["attempts"][0]["status"], 404)
+        self.assertEqual(self.generate.call_args_list[0].kwargs["config"].thinking_config.thinking_level, "LOW")
         self.assertEqual([call.kwargs["model"] for call in self.generate.call_args_list],
                          ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"])
 
