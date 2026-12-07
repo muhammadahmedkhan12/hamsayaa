@@ -1,22 +1,23 @@
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
-from typing import Optional
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated, Optional
 from app.db.supabase import db_service
 
 router = APIRouter()
 
 DEFAULT_SOCIETY_ID = "a1b2c3d4-e5f6-7890-abcd-111111111111"
+EmployeeRole = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 class EmployeeCreate(BaseModel):
     name: str = Field(..., min_length=2, example="Mohammad Aslam")
-    role: str = Field(..., example="Gate Security Guard")
+    role: EmployeeRole = Field(..., example="Gate Security Guard")
     contact_info: Optional[str] = Field(None, example="+92 300 1234567")
     shift: Optional[str] = Field("Morning (08:00 - 16:00)", example="Morning (08:00 - 16:00)")
     society_id: Optional[str] = Field(DEFAULT_SOCIETY_ID)
 
 class EmployeeUpdate(BaseModel):
     name: Optional[str] = None
-    role: Optional[str] = None
+    role: EmployeeRole | None = None
     contact_info: Optional[str] = None
     shift: Optional[str] = None
 

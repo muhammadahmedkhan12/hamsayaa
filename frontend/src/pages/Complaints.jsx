@@ -165,6 +165,12 @@ export default function Complaints() {
                     </div>
 
                     <p className="text-xs text-slate-700 font-medium">{desc}</p>
+                    {c.technician_name && (
+                      <p className="text-xs text-slate-600">Technician: {c.technician_name}</p>
+                    )}
+                    {c.resident_availability && (
+                      <p className="text-xs text-slate-600">Resident availability: {c.resident_availability}</p>
+                    )}
 
                     <div className="flex items-center gap-2 pt-1">
                       <span className="bg-blue-50 text-blue-700 text-[10px] font-bold px-2 py-0.5 rounded border border-blue-200">

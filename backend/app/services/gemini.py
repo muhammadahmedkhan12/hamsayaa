@@ -1,5 +1,6 @@
 from app.core.config import settings
 from app.db.supabase import db_service
+from app.services.complaint_booking import complaint_booking, unavailable
 import random
 import logging
 import re
@@ -91,10 +92,7 @@ unclear (see Section 6 for unclear-but-relevant messages).
 ====================================================================
 4. COMPLAINT HANDLING
 ====================================================================
-Valid categories — always classify into exactly one of these, do not invent
-new categories on the fly:
-  Plumbing · Electrical · Elevator · Gate/Security · Waste Management ·
-  Noise Dispute · Parking · Generator/Power Backup · Common Area · Other
+Use the complaint categories in the structured action schema.
 
 Required before you can log a ticket:
   - Unit number (if not already known from the resident's profile)
@@ -110,10 +108,10 @@ Flow:
      see Section 5 for anything that sounds like an emergency.
   2. If unit number or a clear description is missing, ask for it — one
      question at a time, not a checklist dump.
-  3. Once you have what you need, call the ticket-creation tool.
-  4. Confirm back with: Ticket ID, category, and what happens next (e.g.
-     "the maintenance team has been notified, typical response time is
-     [X]"). Keep this short — a few lines, not a formal report.
+  3. Start the complaint booking. The backend asks for the resident's
+     availability, then shows matching staff from their society's directory.
+  4. Only the backend can confirm a ticket after the resident selects a
+     technician. Never make up choices or claim a visit has been scheduled.
   5. If the resident later asks about status, look it up by ticket ID or by
      "my open tickets" — don't ask them to repeat details you already have.
 
@@ -255,13 +253,10 @@ If a conversation switches languages mid-thread, follow the switch.
 14. EXAMPLES
 ====================================================================
 
-Missing info, gathered naturally:
-  Resident: "water is leaking"
-  You: "Sorry to hear that — I'll get this logged. Which unit is this at?"
-  Resident: "B-204"
-  You: [call ticket tool] → "Got it — logged as *Plumbing*, Ticket
-       *TCK-1042* for B-204. Maintenance has been notified, typical response
-       is within a few hours."
+Maintenance booking:
+  Resident: "the kitchen tap is leaking"
+  You: [start complaint booking in Water & Plumbing]
+  Backend: [asks for availability, lists plumbers, and confirms after selection]
 
 Off-topic (Section 3):
   Resident: "can you help me write a cover letter"
@@ -507,6 +502,35 @@ class GeminiEngine:
         num = random.randint(1000, 9999)
         return f"TCK-{num}"
 
+    def _report_complaint(
+        self, resident: dict, category: str, description: str,
+        media_url: str | None = None, service_role: str | None = None,
+    ) -> dict:
+        if category != "Emergency & Life Safety":
+            return complaint_booking.start(resident, category, description, media_url, service_role)
+
+        advice = "If anyone is in immediate danger, call local emergency services now (1122 for rescue or 15 for police)."
+        try:
+            if db_service.client and resident and resident.get("id"):
+                ticket_num = self._generate_ticket_number()
+                result = db_service.client.table("complaints").insert({
+                    "society_id": resident.get("society_id"),
+                    "resident_id": resident["id"],
+                    "ticket_number": ticket_num,
+                    "category": category,
+                    "description": description,
+                    "status": "open",
+                    "photo_url": media_url,
+                }).execute()
+                if result.data:
+                    return {
+                        "status": "success", "intent": "complaint", "ticket_number": ticket_num,
+                        "reply_text": f"{advice}\n\nYour emergency report was logged as *{ticket_num}*.",
+                    }
+        except Exception:
+            logger.exception("Could not log emergency report")
+        return {"status": "error", "reply_text": f"{advice}\n\nI couldn't log the report. Please contact the society office directly."}
+
     def _generate_pass_code(self) -> str:
         num = random.randint(1000, 9999)
         return f"LV-{num}"
@@ -543,7 +567,7 @@ class GeminiEngine:
                     logger.warning(f"Audio transcription failed on model {model_name}: {e}. Trying next candidate...")
 
         if not transcribed_text:
-            transcribed_text = "Resident sent a voice note regarding maintenance issue."
+            return {"status": "error", "reply_text": "I couldn't transcribe your voice note. Please try again or type your message."}
 
         # Upload audio recording to Supabase Storage for permanent admin playback
         filename = f"{resident.get('id', 'guest')}_{random.randint(10000, 99999)}.ogg"
@@ -569,7 +593,7 @@ class GeminiEngine:
         Multimodal WhatsApp Image Processor using Gemini Vision.
         Handles:
         1. Payment receipts & bank transfer slips (attaches to invoice, advances, audit).
-        2. Maintenance defect / fault photos (creates complaint ticket with photo_url).
+        2. Maintenance defect / fault photos (starts a complaint booking with the photo).
         3. Irrelevant / boundary images.
         """
         phone = resident.get("phone_number", "") if resident else ""
@@ -658,7 +682,8 @@ class GeminiEngine:
                 f"  - 'reference_number': Transaction reference ID, TxID, Raast Reference, or Stan number.\n"
                 f"  - 'payment_date': Date and time of payment shown on slip (string, e.g. '2026-09-05 14:30').\n\n"
                 f"Task 5: If 'maintenance_issue':\n"
-                f"  - 'complaint_category': \"Water & Plumbing\" | \"Electrical & Power\" | \"Elevators & Lifts\" | \"Sanitation & Waste\" | \"Security & Parking\" | \"General Maintenance & Repair\"\n"
+                f"  - 'complaint_category': \"Water & Plumbing\" | \"Electrical & Power\" | \"Elevators & Lifts\" | \"Sanitation & Waste\" | \"Security & Parking\" | \"General Maintenance & Repair\" | \"Emergency & Life Safety\" (only for an active emergency).\n"
+                f"  - 'service_role': 'power_backup' for an HVAC or generator fault, 'grounds' for landscaping, otherwise null.\n"
                 f"  - 'description': Clear factual description of the visible defect.\n\n"
                 f"Return ONLY a JSON object with this schema:\n"
                 f"{{\n"
@@ -674,6 +699,7 @@ class GeminiEngine:
                 f"  \"reference_number\": string or null,\n"
                 f"  \"payment_date\": string or null,\n"
                 f"  \"complaint_category\": string or null,\n"
+                f"  \"service_role\": string or null,\n"
                 f"  \"description\": string\n"
                 f"}}"
             )
@@ -695,9 +721,14 @@ class GeminiEngine:
                     logger.warning(f"Vision analysis failed on model {model_name}: {e}. Trying next candidate...")
 
         if not vision_data:
+            if not any(k in caption.lower() for k in ["fee", "paid", "slip", "receipt", "transfer", "raast"]):
+                return self._dispatch_response({
+                    "status": "service_unavailable",
+                    "reply_text": "I couldn't check the photo right now. Please try again or describe the issue in a message.",
+                }, resident, caption or "[Image]")
             # Fallback heuristic if all vision models failed
             vision_data = {
-                "image_type": "payment_slip" if any(k in caption.lower() for k in ["fee", "paid", "slip", "receipt", "transfer", "raast"]) else "maintenance_issue",
+                "image_type": "payment_slip",
                 "amount": None,
                 "bank_or_app": None,
                 "reference_number": None,
@@ -1002,40 +1033,9 @@ class GeminiEngine:
             filename = f"complaint_{res_id or 'guest'}_{random.randint(10000, 99999)}.jpg"
             photo_url = db_service.upload_image(image_bytes, filename, bucket_name="society-voice-notes", mime_type=mime_type)
 
-            ticket_num = self._generate_ticket_number()
             category = vision_data.get("complaint_category") or "General Maintenance & Repair"
             description = vision_data.get("description") or caption or "Maintenance issue reported with photo"
-
-            if res_id and db_service.client:
-                try:
-                    db_service.client.table("complaints").insert({
-                        "society_id": society_id,
-                        "resident_id": res_id,
-                        "ticket_number": ticket_num,
-                        "category": category,
-                        "description": description,
-                        "photo_url": photo_url,
-                        "status": "open"
-                    }).execute()
-                except Exception as e:
-                    logger.error(f"Error writing complaint ticket with photo: {e}")
-
-            reply = (
-                f"🛠️ *HAMSAYAA TICKET REGISTERED*\n\n"
-                f"Hello *{name}*, your maintenance issue has been logged with photo attached:\n"
-                f"• *Ticket ID:* `{ticket_num}`\n"
-                f"• *Category:* {category}\n"
-                f"• *Location:* {building} - Unit {unit}\n"
-                f"• *Details:* \"{description}\"\n\n"
-                f"📌 *Status:* Open (Notified to society management office)"
-            )
-            res_payload = {
-                "status": "success",
-                "intent": "complaint_with_photo",
-                "ticket_number": ticket_num,
-                "photo_url": photo_url,
-                "reply_text": reply
-            }
+            res_payload = self._report_complaint(resident, category, description, photo_url, vision_data.get("service_role"))
             return self._dispatch_response(res_payload, resident, caption or "[Maintenance Photo]")
 
         # Case 3: Irrelevant Image / Off-topic
@@ -1071,6 +1071,20 @@ class GeminiEngine:
         name = resident.get("name", "Resident") if resident else "Resident"
         building = resident.get("building", "Block A") if resident else "Block A"
         unit = resident.get("unit_number", "101") if resident else "101"
+
+        draft = None
+        try:
+            draft = complaint_booking.load(resident)
+        except Exception:
+            logger.exception("Could not read the resident's complaint draft")
+        if draft:
+            try:
+                booking_reply = complaint_booking.handle_selection(resident, draft, message_text)
+            except Exception:
+                logger.exception("Could not process the resident's technician selection")
+                booking_reply = unavailable()
+            if booking_reply:
+                return self._dispatch_response(booking_reply, resident, message_text)
 
         # 1. Hydrate Context from Supabase & Upstash Redis
         history_context = self._get_chat_history(phone)
@@ -1228,6 +1242,9 @@ class GeminiEngine:
             full_prompt += f"{polls_summary}\n\n"
         if history_context:
             full_prompt += f"RECENT CONVERSATION HISTORY (UPSTASH MEMORY):\n{history_context}\n\n"
+        if draft:
+            stage = "technician selection" if draft["resident_availability"] else "availability"
+            full_prompt += f"COMPLAINT BOOKING IN PROGRESS: Waiting for {stage}.\n"
         
         full_prompt += f"NEW RESIDENT MESSAGE: \"{message_text}\"\n"
 
@@ -1238,9 +1255,11 @@ class GeminiEngine:
             "====================================================================\n"
             "You are the autonomous concierge brain. Analyze the resident's message and context, then return ONLY a JSON object with this schema:\n"
             "{\n"
-            "  \"action\": \"reply\" | \"create_complaint\" | \"close_complaints\" | \"issue_visitor_pass\" | \"cast_poll_vote\",\n"
+            "  \"action\": \"reply\" | \"create_complaint\" | \"close_complaints\" | \"issue_visitor_pass\" | \"cast_poll_vote\" | \"complaint_availability\" | \"complaint_booking_help\",\n"
             "  \"complaint_category\": \"Water & Plumbing\" | \"Electrical & Power\" | \"Elevators & Lifts\" | \"Sanitation & Waste\" | \"Security & Parking\" | \"Emergency & Life Safety\" | \"General Maintenance & Repair\" | null,\n"
             "  \"complaint_description\": string | null,\n"
+            "  \"service_role\": \"power_backup\" | \"grounds\" | null,\n"
+            "  \"resident_availability\": string | null,\n"
             "  \"close_all\": boolean,\n"
             "  \"ticket_numbers\": list[string],\n"
             "  \"visitor_name\": string | null,\n"
@@ -1266,7 +1285,10 @@ class GeminiEngine:
             "7. NEVER invent dues, bank accounts, or ticket IDs. Use only values from the context.\n"
             "8. NEVER claim that a maintenance team or technician has been dispatched unless the context explicitly states that. Keep status factual: 'logged and routed to society management'.\n"
             "9. IN-UNIT COMPLAINT INTEGRITY: If the resident is reporting a maintenance problem for their apartment (such as a water leak, electrical issue, etc.), select 'create_complaint'. Do NOT treat different issues (e.g. water leak vs no water supply) as duplicates.\n"
-            "10. TEXT PAYMENT CLAIMS: If the resident states in text that they have paid their bill or dues (e.g. 'I have paid', 'fee transfer kardi hai') without sending an image, select 'reply' and politely ask them to send a screenshot or photo of their payment receipt/bank slip right here on WhatsApp so the management office can verify it."
+            "10. TEXT PAYMENT CLAIMS: If the resident states in text that they have paid their bill or dues (e.g. 'I have paid', 'fee transfer kardi hai') without sending an image, select 'reply' and politely ask them to send a screenshot or photo of their payment receipt/bank slip right here on WhatsApp so the management office can verify it.\n"
+            "11. For a new HVAC or generator fault, set service_role='power_backup'. For landscaping, set service_role='grounds' and use General Maintenance & Repair. Otherwise leave service_role null.\n"
+            "12. If the booking is waiting for availability and the latest message gives a usable day/date and time or time window in any supported language, select 'complaint_availability' and copy the availability verbatim from that message. Never use earlier messages or guess. If it is an incomplete availability reply, select 'complaint_booking_help'.\n"
+            "13. If waiting for technician selection and the resident is trying to choose or asking about their choices, select 'complaint_booking_help'. The server accepts the displayed number or exact name. Do not choose for them. If the resident asks about an unrelated topic while a draft is pending, handle it normally. Prioritize active emergencies in either stage."
         )
 
         # 3. Invoke LLM Cascade
@@ -1303,6 +1325,22 @@ class GeminiEngine:
 
         action = llm_data.get("action", "reply")
         reply_text = llm_data.get("reply_text", "")
+
+        if draft and action in {"complaint_availability", "complaint_booking_help"}:
+            availability = llm_data.get("resident_availability")
+            try:
+                if (
+                    action == "complaint_availability" and not draft["resident_availability"]
+                    and isinstance(availability, str) and 0 < len(availability.strip()) <= 250
+                    and availability.strip().casefold() in message_text.casefold()
+                ):
+                    booking_reply = complaint_booking.set_availability(draft, availability.strip())
+                else:
+                    booking_reply = complaint_booking.prompt(draft)
+            except Exception:
+                logger.exception("Could not save the resident's availability")
+                booking_reply = unavailable()
+            return self._dispatch_response(booking_reply, resident, message_text)
 
         # Defensive check for closed/expired poll voting:
         # If resident is attempting to vote on an expired poll, reject immediately and inform them.
@@ -1382,49 +1420,12 @@ class GeminiEngine:
 
         # 5. Execute Action based on LLM Decision
 
-        # Action A: Create Complaint
+        # Action A: Start a complaint booking (or log an emergency immediately).
         if action == "create_complaint":
             category = llm_data.get("complaint_category") or "General Maintenance & Repair"
             description = llm_data.get("complaint_description") or message_text
-
-            # Insert new complaint directly based on LLM decision
-            ticket_num = self._generate_ticket_number()
-            if resident and db_service.client:
-                try:
-                    db_service.client.table("complaints").insert({
-                        "society_id": resident.get("society_id"),
-                        "resident_id": resident.get("id"),
-                        "ticket_number": ticket_num,
-                        "category": category,
-                        "description": description,
-                        "status": "open",
-                        "photo_url": audio_url
-                    }).execute()
-                except Exception as e:
-                    logger.error(f"Error writing complaint ticket: {e}")
-
-            if not reply_text:
-                reply_text = (
-                    f"🛠️ *HAMSAYAA TICKET REGISTERED*\n\n"
-                    f"Hello {name}, your society issue has been logged:\n"
-                    f"• *Ticket ID:* `{ticket_num}`\n"
-                    f"• *Category:* {category}\n"
-                    f"• *Location:* {building} - Unit {unit}\n"
-                    f"• *Details:* \"{description}\"\n\n"
-                    f"📌 *Status:* Open (Notified to society management office)"
-                )
-            else:
-                # Ensure ticket number is mentioned in AI confirmation
-                if ticket_num not in reply_text:
-                    reply_text = f"{reply_text}\n\n📌 *Ticket ID:* `{ticket_num}` (Category: {category})"
-
-            res_payload = {
-                "status": "success",
-                "intent": "complaint",
-                "ticket_number": ticket_num,
-                "reply_text": reply_text
-            }
-            return self._dispatch_response(res_payload, resident, message_text)
+            result = self._report_complaint(resident, category, description, audio_url, llm_data.get("service_role"))
+            return self._dispatch_response(result, resident, message_text)
 
         # Action B: Close Complaints
         elif action == "close_complaints":

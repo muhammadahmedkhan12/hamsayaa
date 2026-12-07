@@ -109,6 +109,15 @@ async def process_inbound_message(
             pass
 
         # 4. Dispatch Outbound WhatsApp Response
+        # Large staff directories can exceed the WhatsApp text-message limit.
+        while len(reply_text) > 3500:
+            split_at = reply_text.rfind("\n", 0, 3500)
+            split_at = split_at if split_at > 0 else 3500
+            outbound_res = await whatsapp_service.send_text_message(formatted_phone, reply_text[:split_at])
+            if outbound_res.get("status") == "error":
+                logger.warning("Failed to deliver part of the WhatsApp response")
+                return
+            reply_text = reply_text[split_at:].lstrip("\n")
         outbound_res = await whatsapp_service.send_text_message(formatted_phone, reply_text)
         try:
             print(f"--> OUTBOUND DISPATCH RESULT: {outbound_res}")

@@ -24,7 +24,9 @@ const PRESET_ROLES = [
   'Gate Security Guard',
   'Head Security Supervisor',
   'Resident Electrician',
-  'Plumbing Specialist',
+  'Plumber',
+  'Lift Technician',
+  'General Maintenance Technician',
   'Building Supervisor',
   'Sanitation & Janitorial',
   'Gardener & Landscaper',
@@ -54,7 +56,7 @@ export default function Employees() {
   // Form State
   const [formData, setFormData] = useState({
     name: '',
-    role: 'Gate Security Guard',
+    role: '',
     contact_info: '+92 3',
     shift: 'Morning (08:00 - 16:00)'
   });
@@ -130,7 +132,7 @@ export default function Employees() {
       setShowAddModal(false);
       setFormData({
         name: '',
-        role: 'Gate Security Guard',
+        role: '',
         contact_info: '+92 3',
         shift: 'Morning (08:00 - 16:00)'
       });
@@ -470,32 +472,18 @@ export default function Employees() {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Role / Job Title *</label>
-                <div className="space-y-1.5">
-                  <select
-                    value={PRESET_ROLES.includes(formData.role) ? formData.role : 'Custom'}
-                    onChange={(e) => {
-                      if (e.target.value !== 'Custom') {
-                        setFormData({ ...formData, role: e.target.value });
-                      }
-                    }}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-brand-500 focus:bg-white"
-                  >
-                    {PRESET_ROLES.map((r) => (
-                      <option key={r} value={r}>{r}</option>
-                    ))}
-                    <option value="Custom">Custom Role...</option>
-                  </select>
-
-                  {!PRESET_ROLES.includes(formData.role) && (
-                    <input
-                      type="text"
-                      placeholder="Enter custom role title"
-                      value={formData.role}
-                      onChange={(e) => setFormData({ ...formData, role: e.target.value })}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-brand-500 focus:bg-white"
-                    />
-                  )}
-                </div>
+                <input
+                  type="text"
+                  required
+                  list="new-employee-role-options"
+                  placeholder="Choose or enter a role"
+                  value={formData.role}
+                  onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-brand-500 focus:bg-white"
+                />
+                <datalist id="new-employee-role-options">
+                  {PRESET_ROLES.map((role) => <option key={role} value={role} />)}
+                </datalist>
               </div>
 
               <div>
@@ -581,10 +569,14 @@ export default function Employees() {
                 <input
                   type="text"
                   required
+                  list="employee-role-options"
                   value={editingEmployee.role || ''}
                   onChange={(e) => setEditingEmployee({ ...editingEmployee, role: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-brand-500 focus:bg-white"
                 />
+                <datalist id="employee-role-options">
+                  {PRESET_ROLES.map((role) => <option key={role} value={role} />)}
+                </datalist>
               </div>
 
               <div>
