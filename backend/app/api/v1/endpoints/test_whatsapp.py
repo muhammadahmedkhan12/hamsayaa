@@ -56,10 +56,12 @@ async def simulate_whatsapp_message(payload: WhatsAppSimulateRequest):
             }
 
     # 2. Process via Gemini Engine
+    diagnostics = {}
     ai_response = await gemini_engine.process_resident_message(
         resident=resident,
         message_text=payload.message_text,
-        failed_attempts=payload.failed_attempts
+        failed_attempts=payload.failed_attempts,
+        diagnostics=diagnostics,
     )
 
     return {
@@ -70,6 +72,7 @@ async def simulate_whatsapp_message(payload: WhatsAppSimulateRequest):
         "unit_number": resident.get("unit_number"),
         "is_blocked": False,
         "inbound_message": payload.message_text,
+        "gemini": diagnostics,
         "ai_engine_output": ai_response,
         "outbound_whatsapp_reply": ai_response.get("reply_text")
     }

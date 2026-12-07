@@ -1,11 +1,15 @@
 from app.core.config import settings
 from app.db.supabase import db_service
 from app.services.complaint_booking import complaint_booking, unavailable
+import asyncio
 import random
 import logging
 import re
 from datetime import datetime, timezone, timedelta
 import hashlib
+from time import monotonic
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -282,14 +286,21 @@ class GeminiEngine:
     def __init__(self):
         self.client = None
         self.redis = None
+        self._model_retry_after: dict[str, float] = {}
         if settings.GEMINI_API_KEY and genai is not None:
             try:
                 if USING_NEW_GENAI:
-                    self.client = genai.Client(api_key=settings.GEMINI_API_KEY)
+                    self.client = genai.Client(
+                        api_key=settings.GEMINI_API_KEY,
+                        http_options=types.HttpOptions(
+                            timeout=15_000,
+                            retry_options=types.HttpRetryOptions(attempts=1),
+                        ),
+                    )
                 else:
                     genai.configure(api_key=settings.GEMINI_API_KEY)
                     self.client = genai.GenerativeModel(
-                        model_name=settings.GEMINI_MODEL,
+                        model_name=settings.gemini_model_candidates[0],
                         system_instruction=HAMSAYAA_SYSTEM_PROMPT
                     )
             except Exception as e:
@@ -302,20 +313,45 @@ class GeminiEngine:
             except Exception as e:
                 logger.error(f"Failed to initialize Upstash Redis: {e}")
 
-    def _get_model_candidates(self) -> list[str]:
-        """
-        Returns an ordered list of Gemini model candidates for resilient fallback.
-        If the primary model is rate-limited (429) or experiencing temporary high demand (503),
-        the engine seamlessly cascades to the next available model.
-        """
-        candidates = []
-        base_model = settings.GEMINI_MODEL
-        if base_model and not base_model.startswith("gemini-2.") and base_model != "gemini-flash-latest":
-            candidates.append(base_model)
-        for fallback in ["gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-flash-latest", "gemini-3-flash-preview"]:
-            if fallback not in candidates:
-                candidates.append(fallback)
-        return candidates
+    async def _generate(
+        self, operation: str, contents, *, system_instruction: str | None = None, diagnostics: dict | None = None,
+    ):
+        if not self.client or not USING_NEW_GENAI:
+            return None
+        wants_json = operation in {"text", "image"}
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json" if wants_json else None,
+        )
+        for model in settings.gemini_model_candidates:
+            started = monotonic()
+            if self._model_retry_after.get(model, 0) > started:
+                continue
+            try:
+                response = await asyncio.to_thread(
+                    self.client.models.generate_content, model=model, contents=contents, config=config,
+                )
+                output = (response.text or "").strip() if response else ""
+                result = json.loads(output) if wants_json and output else output
+                if result and (not wants_json or isinstance(result, dict)):
+                    latency_ms = round((monotonic() - started) * 1000)
+                    print(f"--> [Gemini {operation}] model={model} latency_ms={latency_ms}")
+                    if diagnostics is not None:
+                        diagnostics.update(model=model, latency_ms=latency_ms)
+                    return result
+                logger.warning("Gemini %s returned no usable output model=%s", operation, model)
+            except Exception as exc:
+                status = getattr(exc, "code", None)
+                # A malformed request or response can affect only this input.
+                if status in {403, 404}:
+                    self._model_retry_after[model] = monotonic() + 600
+                elif status in {429, 500, 502, 503, 504} or isinstance(exc, httpx.TransportError):
+                    self._model_retry_after[model] = monotonic() + 60
+                logger.warning(
+                    "Gemini %s failed model=%s status=%s error=%s latency_ms=%.0f",
+                    operation, model, status, type(exc).__name__, (monotonic() - started) * 1000,
+                )
+        return None
 
     def _get_chat_history(self, phone: str) -> str:
         if not self.redis or not phone:
@@ -542,29 +578,17 @@ class GeminiEngine:
         mime_type: str = "audio/ogg"
     ) -> dict:
         """
-        Transcribes WhatsApp voice note using Gemini 2.0 Flash multimodal capabilities,
+        Transcribes a WhatsApp voice note using Gemini's audio input,
         uploads original recording to Supabase Storage, and processes transcribed text seamlessly.
         """
         if not audio_bytes:
             return {"status": "error", "reply_text": "I could not process the voice note because the audio payload was empty."}
 
-        transcribed_text = ""
+        transcribed_text = None
         if self.client and USING_NEW_GENAI:
             audio_part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
             prompt = "Listen to this resident's voice note (which may be spoken in Urdu, Roman Urdu, or English). Transcribe the exact message clearly. Return ONLY the transcribed text message, nothing else."
-            
-            for model_name in self._get_model_candidates():
-                try:
-                    res = self.client.models.generate_content(
-                        model=model_name,
-                        contents=[audio_part, prompt]
-                    )
-                    if res and res.text:
-                        transcribed_text = res.text.strip()
-                        print(f"--> [Voice Note Transcribed with {model_name}]: '{transcribed_text}'")
-                        break
-                except Exception as e:
-                    logger.warning(f"Audio transcription failed on model {model_name}: {e}. Trying next candidate...")
+            transcribed_text = await self._generate("audio", [audio_part, prompt])
 
         if not transcribed_text:
             return {"status": "error", "reply_text": "I couldn't transcribe your voice note. Please try again or type your message."}
@@ -704,21 +728,7 @@ class GeminiEngine:
                 f"}}"
             )
 
-            for model_name in self._get_model_candidates():
-                try:
-                    res = self.client.models.generate_content(
-                        model=model_name,
-                        contents=[image_part, vision_prompt],
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json"
-                        )
-                    )
-                    if res and res.text:
-                        vision_data = json.loads(res.text)
-                        print(f"--> [Gemini Vision using {model_name}]: image_type='{vision_data.get('image_type')}'")
-                        break
-                except Exception as e:
-                    logger.warning(f"Vision analysis failed on model {model_name}: {e}. Trying next candidate...")
+            vision_data = await self._generate("image", [image_part, vision_prompt])
 
         if not vision_data:
             if not any(k in caption.lower() for k in ["fee", "paid", "slip", "receipt", "transfer", "raast"]):
@@ -1059,7 +1069,8 @@ class GeminiEngine:
         resident: dict,
         message_text: str,
         failed_attempts: int = 0,
-        audio_url: str | None = None
+        audio_url: str | None = None,
+        diagnostics: dict | None = None,
     ) -> dict:
         """
         Pure LLM-First Resident Message Processing.
@@ -1291,25 +1302,10 @@ class GeminiEngine:
             "13. If waiting for technician selection and the resident is trying to choose or asking about their choices, select 'complaint_booking_help'. The server accepts the displayed number or exact name. Do not choose for them. If the resident asks about an unrelated topic while a draft is pending, handle it normally. Prioritize active emergencies in either stage."
         )
 
-        # 3. Invoke LLM Cascade
-        llm_data = None
-        if self.client and USING_NEW_GENAI:
-            for model_name in self._get_model_candidates():
-                try:
-                    res = self.client.models.generate_content(
-                        model=model_name,
-                        contents=full_prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=structured_system_prompt,
-                            response_mime_type="application/json"
-                        )
-                    )
-                    if res and res.text:
-                        llm_data = json.loads(res.text)
-                        print(f"--> [Gemini AI Decision using {model_name}]: action='{llm_data.get('action')}'")
-                        break
-                except Exception as e:
-                    logger.warning(f"Gemini model {model_name} unavailable: {e}. Trying next model in cascade...")
+        # 3. Invoke the Gemini model cascade.
+        llm_data = await self._generate(
+            "text", full_prompt, system_instruction=structured_system_prompt, diagnostics=diagnostics,
+        )
 
         # 4. If AI Service is completely down across all models in cascade:
         if not llm_data:

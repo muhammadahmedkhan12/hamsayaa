@@ -1,6 +1,9 @@
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
+GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Hamsayaa Backend Webhook Engine"
     API_V1_STR: str = "/api/v1"
@@ -16,8 +19,8 @@ class Settings(BaseSettings):
     
     # Gemini API Engine
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-flash-latest"
-    
+    GEMINI_MODEL: str = DEFAULT_GEMINI_MODEL
+
     # Database Connection
     SUPABASE_URL: str = ""
     SUPABASE_PUBLISHABLE_KEY: str = ""
@@ -40,5 +43,15 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore"
     )
+
+    @property
+    def gemini_model_candidates(self) -> list[str]:
+        configured = self.GEMINI_MODEL.strip().removeprefix("models/")
+        candidates = [DEFAULT_GEMINI_MODEL, *GEMINI_FALLBACK_MODELS]
+        if configured and not configured.startswith("gemini-2.") and configured not in {
+            "gemini-3.7-flash", "gemini-flash-latest", "gemini-3-flash-preview",
+        }:
+            candidates.append(configured)
+        return list(dict.fromkeys(candidates))
 
 settings = Settings()

@@ -68,7 +68,8 @@ async def get_society_settings(society_id: Optional[str] = Query(None)):
         "society": soc,
         "operational": _operational_config,
         "ai_engine": {
-            "gemini_model": settings.GEMINI_MODEL,
+            "gemini_model": settings.gemini_model_candidates[0],
+            "gemini_fallback_models": settings.gemini_model_candidates[1:],
             "languages": ["English", "Urdu", "Roman Urdu"],
             "resident_self_closure": True,
             "smart_duplicate_matching": True,
