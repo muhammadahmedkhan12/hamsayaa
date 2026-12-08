@@ -93,12 +93,12 @@ class WhatsAppVisitorPassTests(TestCase):
 
     def test_vehicle_path_rejects_full_cnic_and_confirms_once(self):
         prompt = self.text("Request a pass")["reply_text"]
-        for label in ("Name:", "CNIC:", "Arrival:", "Validity:"):
+        for label in ("Name:", "CNIC:", "Vehicle registration or walk-in:", "Validity:"):
             self.assertIn(label, prompt)
         retry = self.text("Name: Test Guest; CNIC: 12345-1234567-1; Arrival: xyz-678; Validity: 2 days")
         self.assertIn("only the last 4", retry["reply_text"])
         self.assertNotIn("12345", str(self.state))
-        review = self.text("Name: Test Guest; CNIC: 5671; Arrival: xyz-678; Validity: 2 days")
+        review = self.text("Name: Test Guest; CNIC: 5671; Vehicle registration or walk-in: xyz-678; Validity: 2 days")
         self.assertIn("5671", review["reply_text"])
         self.assertIn("XYZ-678", review["reply_text"])
         confirm = self.option(review, "Confirm pass")

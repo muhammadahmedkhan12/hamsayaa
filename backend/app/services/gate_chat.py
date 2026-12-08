@@ -12,11 +12,12 @@ from app.services.whatsapp_choices import choices, selection_id
 logger = logging.getLogger(__name__)
 DETAILS_PROMPT = (
     "Send all visitor details in one message. Use only the last 4 CNIC digits. "
-    "For arrival, enter Walk-in or the vehicle registration. Validity starts now (1 hour to 7 days).\n\n"
-    "Name: Ali Khan\nCNIC: 1234\nArrival: ABC-123\nValidity: 2 days"
+    "Enter the vehicle registration or Walk-in. Validity starts now (1 hour to 7 days).\n\n"
+    "Name: Ali Khan\nCNIC: 1234\nVehicle registration or walk-in: ABC-123\nValidity: 2 days"
 )
 DETAIL_LABELS = {
     "name": "name", "cnic": "cnic", "cnic last 4": "cnic",
+    "vehicle registration or walk-in": "arrival", "vehicle registration": "arrival",
     "arrival": "arrival", "plate": "arrival", "validity": "validity",
 }
 EXPIRED = "This visitor pass selection has expired or changed. Ask for a visitor pass to start again."
@@ -49,7 +50,7 @@ def _duration(hours):
 def _parse_details(message):
     parts = [part.strip() for part in re.split(r"[\n;]", message) if part.strip()]
     if len(parts) != 4:
-        raise ValueError("Include name, last 4 CNIC digits, arrival and validity.")
+        raise ValueError("Include name, last 4 CNIC digits, vehicle registration or walk-in, and validity.")
     if any(":" in part for part in parts):
         fields = {}
         for part in parts:
@@ -70,7 +71,7 @@ def _parse_details(message):
     if arrival.casefold() not in {"walk-in", "walk in"}:
         plate = normalize_plate(arrival)
         if re.fullmatch(r"[0-9]{13}", re.sub(r"[ -]", "", plate)):
-            raise ValueError("Enter Walk-in or a vehicle registration in Arrival.")
+            raise ValueError("Enter a vehicle registration or Walk-in.")
     amount = re.fullmatch(r"([0-9]{1,3})\s*(hour|hours|day|days|h|d)", validity.casefold())
     if not amount:
         raise ValueError("Enter validity in hours or days, for example 2 days.")
@@ -90,7 +91,7 @@ def _prompt(resident, draft, error=None):
         return choices(body, [cancel], fallback=body + "\nReply *Cancel* to stop.")
     body = (
         f"Confirm a visitor pass for *{draft['visitor_name']}* (CNIC ending in *{draft['cnic_last4']}*).\n"
-        f"Arrival: {draft['vehicle_plate'] or 'Walk-in'}\nValidity: {_duration(draft['validity_hours'])}\n"
+        f"Vehicle registration or walk-in: {draft['vehicle_plate'] or 'Walk-in'}\nValidity: {_duration(draft['validity_hours'])}\n"
         "To make a correction, resend all four details in one message."
     )
     return choices(body, [option("gate_confirm", "Confirm pass"), cancel],
