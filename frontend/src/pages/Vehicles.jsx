@@ -364,7 +364,7 @@ export default function Vehicles() {
           </div>
           <div>
             <div className="text-xs font-medium text-slate-500">Total Entries Recorded</div>
-            <div className="text-xl font-bold text-navy">{totalCount}</div>
+            <div className="text-xl font-bold text-navy">{logs.length}</div>
           </div>
         </div>
 
