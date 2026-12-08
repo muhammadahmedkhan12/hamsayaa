@@ -99,8 +99,7 @@ hamsayaa/
             ├── Complaints.jsx                # Ticket management, damage photo inspection, voice audio player
             ├── Invoices.jsx                  # Finance vouchers, bank cross-check card, mark paid modal
             ├── Residents.jsx                 # Occupancy roster, WhatsApp broadcast modal, deduplication
-            ├── GatePasses.jsx                # Visitor passes, pass codes, vehicle plates
-            ├── Vehicles.jsx                  # Registered vehicles & access control logs
+            ├── Vehicles.jsx                  # Visitor vehicle register and pass verification
             ├── Employees.jsx                 # Staff roster, active shifts, salaries
             ├── Assets.jsx                    # Society machinery assets & routine maintenance logs
             ├── Amenities.jsx                 # Facilities directory, booking slots, statuses
@@ -307,7 +306,10 @@ Every inbound resident WhatsApp text message follows a **Pure LLM-First pipeline
 1. **Super Admin Quick-Access Card (`frontend/src/pages/Login.jsx`):**
    - For developer testing and admin onboarding, the login screen displays a dedicated credentials helper card with a 1-click **"Auto Fill Credentials"** button populating `admin@hamsayaa.com` / `admin123`.
 2. **Vehicles & Gate Logs Polish (`frontend/src/pages/Vehicles.jsx`):**
-   - Removed the obsolete ANPR camera simulation and hardware placeholder banner. The interface focuses cleanly on guard manual gate logging and Excel imports.
+   - Residents request a pass on WhatsApp and confirm the visitor's name, CNIC, vehicle registration (or walk-in), and validity from 1 hour to 7 days.
+   - The server saves a six-digit code and sends the resident the expiry in Pakistan time. Desk staff verify the code, match the visitor's ID and registration, and confirm vehicle entry.
+   - Only visitor vehicles are logged. The resident vehicle registry is used to reject resident plates. Manual entries and visitor register CSV imports remain available.
+   - Migration `007_visitor_gate_access.sql` removes prior resident entry rows and obsolete log fields. It preserves historical visitor entries and supports unexpired legacy passes.
 3. **Meta WhatsApp Graph API Error Diagnostics (`backend/app/api/v1/endpoints/whatsapp.py`):**
    - Webhook status updates capture and log specific Meta Cloud API delivery error codes (e.g. `Code 131047: Re-engagement message failed because more than 24 hours have passed since customer last replied`), aiding fast diagnosis of messaging failures.
 
@@ -386,11 +388,12 @@ Digital gate security passes for guest vehicular or pedestrian entry.
 - `society_id` (`UUID`, Foreign Key -> `societies.id`, Not Null)
 - `resident_id` (`UUID`, Foreign Key -> `residents.id`, Not Null)
 - `visitor_name` (`TEXT`, Not Null) — Full name of arriving guest
-- `visitor_cnic` (`TEXT`, Nullable) — CNIC number of visitor
+- `visitor_cnic` (`TEXT`, Not Null) — Visitor CNIC, shown to staff after valid code verification
 - `vehicle_plate` (`TEXT`, Nullable) — Vehicle registration number (e.g. `ABC-123`)
-- `pass_code` (`TEXT`, Unique, Not Null) — 6-character access voucher code (e.g. `LV-4821`)
+- `pass_code` (`TEXT`, Not Null) — Six-digit code for new passes, unique within the society
 - `valid_from` (`TIMESTAMPTZ`, Not Null) — Start of authorization window
 - `valid_until` (`TIMESTAMPTZ`, Not Null) — Expiration timestamp
+- `revoked_at` (`TIMESTAMPTZ`, Nullable) — Cancellation timestamp
 - `created_at` (`TIMESTAMPTZ`, Default: `now()`)
 
 #### 6. `registered_vehicles`
@@ -404,15 +407,15 @@ Authorized resident vehicles permitted barrier-free entry.
 - `created_at` (`TIMESTAMPTZ`, Default: `now()`)
 
 #### 7. `vehicle_logs`
-Access barrier entry and exit records tracked at society gates.
+Visitor vehicle entry and exit records tracked at society gates.
 - `id` (`UUID`, Primary Key, default: `gen_random_uuid()`)
 - `society_id` (`UUID`, Foreign Key -> `societies.id`, Not Null)
 - `vehicle_plate` (`TEXT`, Not Null) — Normalized vehicle license plate
 - `entry_time` (`TIMESTAMPTZ`, Default: `now()`)
 - `exit_time` (`TIMESTAMPTZ`, Nullable) — Recorded when vehicle departs
-- `is_registered` (`BOOLEAN`, Default: `false`) — Whether plate matched `registered_vehicles`
-- `is_flagged_overstay` (`BOOLEAN`, Default: `false`) — Flagged when visitor exceeds permitted stay
-- `source` (`TEXT`, Default: `manual`) — `manual` (guard entry) or `anpr_camera` (automated license plate reader)
+- `visitor_pass_id` (`UUID`, Nullable) — Linked verified pass
+- `stay_until` (`TIMESTAMPTZ`) — Pass expiry or three hours after a manual or imported entry
+- `source` (`TEXT`, Default: `manual`) — Manual entry, CSV import, verified pass, or historical entry
 
 #### 8. `polls`
 Community survey questions posted by society management.
@@ -616,11 +619,12 @@ All backend routes are prefixed with `/api/v1`.
   - When status is updated to `resolved`, automatically sends a WhatsApp resolution notice to the resident.
 - `POST /`: Creates a manual complaint ticket.
 
-### 6.6 Vehicles & Access Control (`/api/v1/vehicles`)
-- `GET /registered`: Lists registered resident vehicles with unit numbers.
-- `GET /logs`: Returns barrier entry and exit history.
-- `POST /logs`: Logs vehicle arrival. Auto-checks against `registered_vehicles` and flags unauthorized overstays.
-- `PATCH /logs/{log_id}/exit`: Marks departure timestamp and clears overstay flag.
+### 6.6 Visitor Gate Access
+- Authenticated gate desk requests use the admin account's society.
+- `GET /api/v1/vehicles/logs` lists vehicle visits. `GET /api/v1/vehicles/overstays` lists open entries past their permitted stay.
+- `POST /api/v1/vehicles/logs` records a visitor plate or admits the vehicle from a valid pass. `PATCH /api/v1/vehicles/logs/{log_id}/exit` records departure.
+- `POST /api/v1/vehicles/logs/bulk-import` imports visitor register CSVs with `vehicle_plate` and optional timezone-qualified `entry_time`.
+- `GET /api/v1/visitor-passes` lists passes without CNICs. `POST /verify` checks a code. `POST` issues a staff-assisted pass. `DELETE /{pass_id}` revokes a pass.
 
 ### 6.7 Polls & Voting (`/api/v1/polls`)
 - `GET /`: Lists active and past community polls with aggregate vote counts and percentages.
@@ -718,6 +722,12 @@ curl -X POST http://127.0.0.1:8000/api/v1/whatsapp/simulate-message `
 - **SPA Rewrite & Reverse Proxy (`frontend/vercel.json`):**
   - All `/api/(.*)` requests are proxied directly to `https://hamsayaa-production.up.railway.app/api/$1` (zero CORS issues).
   - All page routes `/(.*)` rewrite to `/index.html` to support React client-side routing on page refresh.
+
+### WhatsApp interactive services
+
+Residents can ask for the service menu. Buttons, lists and the visitor pass Flow are validated against resident-bound expiring IDs. Taps execute the selected action without another Gemini call. Complaint availability means the resident's preferred visit window, while technicians are chosen from the society's directory.
+
+Deploy migration `008_whatsapp_amenity_reservations.sql` after `007_visitor_gate_access.sql`. See [WhatsApp interactive setup](backend/whatsapp_flows/README.md) for the Flow asset, environment settings and facility configuration.
 
 ### 9.3 Supabase Auto-Pause Awareness
 Free-tier Supabase projects automatically pause after 7 consecutive days of inactivity. If API queries fail with `getaddrinfo failed` or connection timeouts, visit the Supabase dashboard and click **"Resume Project"**.

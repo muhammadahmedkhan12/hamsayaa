@@ -1,0 +1,87 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "VISITOR_DETAILS",
+      "title": "Visitor gate pass",
+      "terminal": true,
+      "success": true,
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "visitor_form",
+            "children": [
+              {
+                "type": "TextInput",
+                "name": "visitor_name",
+                "label": "Visitor full name",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "visitor_cnic",
+                "label": "Visitor CNIC",
+                "helper-text": "Enter all 13 digits.",
+                "required": true
+              },
+              {
+                "type": "Dropdown",
+                "name": "arrival",
+                "label": "Arrival type",
+                "required": true,
+                "data-source": [
+                  {"id": "vehicle", "title": "By vehicle"},
+                  {"id": "walk_in", "title": "Walk-in"}
+                ]
+              },
+              {
+                "type": "TextInput",
+                "name": "vehicle_plate",
+                "label": "Vehicle registration",
+                "helper-text": "Leave blank for a walk-in.",
+                "required": false
+              },
+              {
+                "type": "Dropdown",
+                "name": "validity_hours",
+                "label": "Pass validity",
+                "required": true,
+                "data-source": [
+                  {"id": "1", "title": "1 hour"},
+                  {"id": "2", "title": "2 hours"},
+                  {"id": "4", "title": "4 hours"},
+                  {"id": "8", "title": "8 hours"},
+                  {"id": "12", "title": "12 hours"},
+                  {"id": "24", "title": "1 day"},
+                  {"id": "48", "title": "2 days"},
+                  {"id": "72", "title": "3 days"},
+                  {"id": "96", "title": "4 days"},
+                  {"id": "120", "title": "5 days"},
+                  {"id": "144", "title": "6 days"},
+                  {"id": "168", "title": "7 days"}
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Review visitor details",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "visitor_name": "${form.visitor_name}",
+                    "visitor_cnic": "${form.visitor_cnic}",
+                    "arrival": "${form.arrival}",
+                    "vehicle_plate": "${form.vehicle_plate}",
+                    "validity_hours": "${form.validity_hours}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

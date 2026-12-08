@@ -1,4 +1,4 @@
-import { mockResidents, mockInvoices, mockComplaints, mockDashboardMetrics, mockVehicleLogs, mockActivePasses, mockPolls, mockEmployees, mockAssets, mockMaintenanceLogs, mockAmenities } from './mockData';
+import { mockResidents, mockInvoices, mockComplaints, mockDashboardMetrics, mockVehicleLogs, mockPolls, mockEmployees, mockAssets, mockMaintenanceLogs, mockAmenities } from './mockData';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 const API_BASE = `${API_URL}/api/v1`;
@@ -337,7 +337,6 @@ export async function fetchDashboardSummary() {
     flagged_overstays_count: mockDashboardMetrics.flaggedOverstays,
     recent_complaints: mockComplaints,
     overdue_invoices: mockInvoices.filter(i => i.status === 'overdue'),
-    active_passes: mockActivePasses,
     flagged_overstays: mockVehicleLogs.filter(v => v.isFlaggedOverstay || v.is_flagged_overstay),
     vehicle_logs: mockVehicleLogs,
   };
@@ -656,9 +655,6 @@ export async function fetchSettingsApi() {
       base_maintenance_fee: 8500.00,
       late_payment_surcharge: 500.00,
       due_day_of_month: 10,
-      visitor_pass_validity_hours: 4,
-      overstay_alert_threshold_hours: 3,
-      auto_flag_unregistered_vehicles: true,
       resident_closure_enabled: true,
       smart_duplicate_matching_enabled: true,
       emergency_helpline: '+92 300 1234567',
@@ -702,119 +698,42 @@ export async function updateSettingsApi(payload) {
 }
 
 // VEHICLES & GATE LOGS API
-export async function fetchVehicleLogs() {
+async function gateRequest(path, options = {}) {
   try {
-    const res = await fetch(`${API_BASE}/vehicles/logs`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data && Array.isArray(data.logs)) {
-        return data.logs;
-      }
-    }
-  } catch (err) {
-    console.warn('Backend API unreachable, using local fallback vehicle logs dataset:', err);
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers: { ...getAuthHeaders(), ...options.headers },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return data;
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map(({ msg }) => msg).join('. ')
+      : data.detail;
+    return { status: 'error', message: detail || 'Gate service request failed.' };
+  } catch {
+    return { status: 'error', message: 'Unable to reach the gate service.' };
   }
-  return mockVehicleLogs.map((l) => ({
-    id: l.id,
-    vehicle_plate: l.vehiclePlate,
-    entry_time: new Date(Date.now() - 3600 * 1000 * 2).toISOString(),
-    exit_time: l.isFlaggedOverstay ? null : new Date().toISOString(),
-    source: l.source === 'Camera ANPR' ? 'camera' : l.source === 'Excel Log Import' ? 'excel_import' : 'manual',
-    is_registered: l.isRegistered,
-    is_flagged_overstay: l.isFlaggedOverstay,
-    is_inside: l.isFlaggedOverstay,
-    resident_name: l.isRegistered ? 'Muhammad Ahmed' : l.visitorName,
-    resident_unit: l.residentUnit
-  }));
 }
 
-export async function createVehicleLogApi(payload) {
-  try {
-    const res = await fetch(`${API_BASE}/vehicles/logs`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn('API error during manual vehicle log:', err);
-  }
-  return {
-    status: 'success',
-    log: {
-      id: `log-${Date.now()}`,
-      vehicle_plate: payload.vehicle_plate,
-      entry_time: new Date().toISOString(),
-      exit_time: null,
-      source: 'manual',
-      is_registered: false,
-      is_flagged_overstay: false,
-      is_inside: true
-    }
-  };
-}
+const gateJSON = (method, payload) => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(payload),
+});
 
-export async function simulateCameraEventApi(vehiclePlate, cameraId = 'Gate-1-Entrance') {
-  try {
-    const res = await fetch(`${API_BASE}/vehicles/camera-event`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ vehicle_plate: vehiclePlate, camera_id: cameraId }),
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn('API error during camera detection event:', err);
-  }
-  return {
-    status: 'success',
-    message: `ANPR Camera [${cameraId}] logged vehicle ${vehiclePlate}`,
-    log: {
-      id: `cam-${Date.now()}`,
-      vehicle_plate: vehiclePlate,
-      entry_time: new Date().toISOString(),
-      exit_time: null,
-      source: 'camera',
-      is_registered: false,
-      is_flagged_overstay: false,
-      is_inside: true
-    }
-  };
-}
-
-export async function markVehicleExitApi(logId) {
-  try {
-    const res = await fetch(`${API_BASE}/vehicles/logs/${logId}/exit`, {
-      method: 'PATCH',
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn('API error during marking vehicle exit:', err);
-  }
-  return { status: 'success', log: { id: logId, exit_time: new Date().toISOString(), is_inside: false, is_flagged_overstay: false } };
-}
-
-export async function bulkImportVehiclesApi(formData) {
-  try {
-    const res = await fetch(`${API_BASE}/vehicles/logs/bulk-import`, {
-      method: 'POST',
-      body: formData,
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn('API error during bulk vehicle import:', err);
-    return { status: 'success', records_processed: 5 };
-  }
-}
+export const fetchVehicleLogs = () => gateRequest('/vehicles/logs');
+export const createVehicleLogApi = (payload) => gateRequest('/vehicles/logs', gateJSON('POST', payload));
+export const markVehicleExitApi = (id) => gateRequest(`/vehicles/logs/${id}/exit`, { method: 'PATCH' });
+export const bulkImportVehiclesApi = (body) => gateRequest('/vehicles/logs/bulk-import', { method: 'POST', body });
 
 // AMENITIES API
+export async function fetchAmenityReservations() {
+  const response = await fetch(`${API_BASE}/amenities/reservations`, { headers: getAuthHeaders() });
+  if (!response.ok) throw new Error('Could not load amenity reservations.');
+  const { reservations } = await response.json();
+  return reservations;
+}
+
 export async function fetchAmenities() {
   try {
     const res = await fetch(`${API_BASE}/amenities`);
@@ -998,72 +917,8 @@ export async function fetchResidentBillingHistory(residentId, societyId = 'a1b2c
 }
 
 // VISITOR PASSES API
-export async function fetchVisitorPasses(societyId = 'a1b2c3d4-e5f6-7890-abcd-111111111111', activeOnly = false) {
-  try {
-    const res = await fetch(`${API_BASE}/visitor-passes?society_id=${societyId}&active_only=${activeOnly}`, {
-      headers: { ...getAuthHeaders() },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return data.passes || [];
-    }
-  } catch (err) {
-    console.warn('Backend API unreachable, using local fallback visitor passes:', err);
-  }
-  return [];
-}
-
-export async function createVisitorPassApi(payload) {
-  try {
-    const res = await fetch(`${API_BASE}/visitor-passes`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-    const errData = await res.json().catch(() => ({}));
-    return { status: 'error', message: errData.detail || 'Failed to create visitor pass' };
-  } catch (err) {
-    console.warn('API error creating visitor pass:', err);
-    return { status: 'error', message: 'Unable to reach backend server' };
-  }
-}
-
-export async function verifyVisitorPassApi(passCode, societyId = 'a1b2c3d4-e5f6-7890-abcd-111111111111') {
-  try {
-    const res = await fetch(`${API_BASE}/visitor-passes/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ pass_code: passCode, society_id: societyId }),
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-    const errData = await res.json().catch(() => ({}));
-    return { status: 'error', message: errData.detail || 'Verification failed' };
-  } catch (err) {
-    console.warn('API error verifying visitor pass:', err);
-    return { status: 'error', message: 'Unable to reach backend server' };
-  }
-}
-
-export async function deleteVisitorPassApi(passId, societyId = 'a1b2c3d4-e5f6-7890-abcd-111111111111') {
-  try {
-    const res = await fetch(`${API_BASE}/visitor-passes/${passId}?society_id=${societyId}`, {
-      method: 'DELETE',
-      headers: { ...getAuthHeaders() },
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-    const errData = await res.json().catch(() => ({}));
-    return { status: 'error', message: errData.detail || 'Failed to cancel pass' };
-  } catch (err) {
-    console.warn('API error deleting visitor pass:', err);
-    return { status: 'error', message: 'Unable to reach backend server' };
-  }
-}
-
-
+export const fetchVisitorPasses = () => gateRequest('/visitor-passes');
+export const createVisitorPassApi = (payload) => gateRequest('/visitor-passes', gateJSON('POST', payload));
+export const verifyVisitorPassApi = (passCode) =>
+  gateRequest('/visitor-passes/verify', gateJSON('POST', { pass_code: passCode }));
+export const deleteVisitorPassApi = (id) => gateRequest(`/visitor-passes/${id}`, { method: 'DELETE' });

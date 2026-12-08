@@ -1,7 +1,9 @@
+from datetime import datetime, timedelta, timezone
 import logging
 import re
 
 from app.db.supabase import db_service
+from app.services.whatsapp_choices import choices, selection_id
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +112,24 @@ class ComplaintBooking:
             return _reply("Your complaint details changed. Please reply again to continue.")
         return self.prompt(rows[0])
 
-    def prompt(self, draft: dict, prefix: str = "") -> dict:
+    def prompt(self, draft: dict, prefix: str = "", page: int = 0) -> dict:
+        resident_id = draft.get("resident_id")
         if not draft["resident_availability"]:
-            return _reply("\n\n".join(filter(None, [prefix, AVAILABILITY_PROMPT])))
+            text = "\n\n".join(filter(None, [prefix, AVAILABILITY_PROMPT]))
+            if not resident_id:
+                return _reply(text)
+            tomorrow = datetime.now(timezone(timedelta(hours=5))).date() + timedelta(days=1)
+            options = []
+            for offset in range(3):
+                day = tomorrow + timedelta(days=offset)
+                for label in ("Morning", "Afternoon"):
+                    options.append((
+                        selection_id(resident_id, "availability", draft["id"], day.isoformat(), label),
+                        f"{day:%d %b} {label}",
+                        "9 AM to noon" if label == "Morning" else "1 to 5 PM",
+                    ))
+            options.append((selection_id(resident_id, "other_time", draft["id"]), "Other time"))
+            return {**_reply(text), **choices("When can you be home for a visit?", options, fallback=text)}
         role = ROLE_LABELS[draft["service_role"]]
         options = draft["technician_options"]
         if not options:
@@ -120,11 +137,44 @@ class ComplaintBooking:
                 prefix, f"There is no {role} in your society's directory right now. "
                 "Reply *list* to check again or contact the society office for help.",
             ])))
+        start = page * 8
+        visible = options[start:start + 8]
+        body = f"Choose a {role} from the society directory. The office will arrange the visit with you."
         lines = [f"Choose a {role} for your complaint. Reply with the number next to their name."]
-        for index, employee in enumerate(options, start=1):
-            shift = f" ({employee['shift']})" if employee.get("shift") else ""
-            lines.append(f"{index}. {employee['name']} · {employee['role']}{shift}")
-        return _reply("\n\n".join(filter(None, [prefix, "\n".join(lines)])))
+        lines.extend(f"{index}. {employee['name']} · {employee['role']}" for index, employee in enumerate(visible, start=start + 1))
+        if len(options) > 8:
+            lines.append("You can also reply with the technician's name.")
+        fallback = "\n\n".join(filter(None, [prefix, "\n".join(lines)]))
+        if not resident_id:
+            return _reply(fallback)
+        rows = [
+            (selection_id(resident_id, "technician", draft["id"], employee["id"]),
+             employee["name"], " · ".join(filter(None, [employee["role"], employee.get("shift")])))
+            for employee in visible
+        ]
+        if page:
+            rows.append((selection_id(resident_id, "technicians", draft["id"], page - 1), "Previous page"))
+        if start + 8 < len(options):
+            rows.append((selection_id(resident_id, "technicians", draft["id"], page + 1), "Next page"))
+        return {**_reply(fallback), **choices(body, rows, title="Choose technician", fallback=fallback, use_list=True)}
+
+    def handle_tap(self, resident: dict, action: str, args: list[str]) -> dict:
+        draft = self.load(resident)
+        if not draft or not args or args[0] != draft["id"]:
+            return _reply("This complaint selection expired. Send a new message to continue.")
+        if action == "other_time":
+            return _reply(AVAILABILITY_PROMPT)
+        if action == "availability" and not draft["resident_availability"]:
+            day = datetime.fromisoformat(args[1])
+            hours = "9 AM to noon" if args[2] == "Morning" else "1 to 5 PM"
+            return self.set_availability(draft, f"{day:%d %b %Y}, {hours} PKT")
+        if action == "technicians":
+            return self.prompt(draft, page=int(args[1]))
+        if action == "technician" and draft["resident_availability"]:
+            selected = next((op for op in draft["technician_options"] if op["id"] == args[1]), None)
+            if selected:
+                return self._finalize(resident, draft, selected)
+        return self.prompt(draft)
 
     def _refresh_options(self, draft: dict, prefix: str = "") -> dict:
         rows = (
@@ -159,6 +209,9 @@ class ComplaintBooking:
             if not matches:
                 return None
             selected = matches[0]
+        return self._finalize(resident, draft, selected)
+
+    def _finalize(self, resident, draft, selected):
         rows = db_service.client.rpc("finalize_complaint_booking", {
             "p_draft_id": draft["id"],
             "p_resident_id": resident["id"],

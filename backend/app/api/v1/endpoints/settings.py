@@ -16,9 +16,6 @@ _operational_config = {
     "base_maintenance_fee": 8500.00,
     "late_payment_surcharge": 500.00,
     "due_day_of_month": 10,
-    "visitor_pass_validity_hours": 4,
-    "overstay_alert_threshold_hours": 3,
-    "auto_flag_unregistered_vehicles": True,
     "resident_closure_enabled": True,
     "smart_duplicate_matching_enabled": True,
     "emergency_helpline": "+92 300 1234567",
@@ -40,9 +37,6 @@ class SocietySettingsUpdate(BaseModel):
     due_day_of_month: Optional[int] = None
     
     # Gate & Security
-    visitor_pass_validity_hours: Optional[int] = None
-    overstay_alert_threshold_hours: Optional[int] = None
-    auto_flag_unregistered_vehicles: Optional[bool] = None
     emergency_helpline: Optional[str] = None
     security_gate_intercom: Optional[str] = None
 

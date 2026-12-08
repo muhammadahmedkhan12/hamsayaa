@@ -10,7 +10,7 @@ class WhatsAppService:
         self.app_id = settings.WHATSAPP_APP_ID
         self.test_number = settings.WHATSAPP_TEST_NUMBER
         self.phone_number_id = settings.WHATSAPP_PHONE_NUMBER_ID or "1229806946879920"
-        self.base_url = "https://graph.facebook.com/v18.0"
+        self.base_url = f"https://graph.facebook.com/{settings.WHATSAPP_GRAPH_VERSION}"
 
     async def send_text_message(self, recipient_phone: str, message_text: str) -> dict:
         """
@@ -20,7 +20,7 @@ class WhatsAppService:
         phone_id = settings.WHATSAPP_PHONE_NUMBER_ID or "1229806946879920"
 
         if not token:
-            logger.warning(f"Simulating WhatsApp text dispatch to {recipient_phone}: {message_text}")
+            logger.debug("Simulating WhatsApp text dispatch")
             return {"status": "simulated", "recipient": recipient_phone, "text": message_text}
 
         url = f"{self.base_url}/{phone_id}/messages"
@@ -54,6 +54,26 @@ class WhatsAppService:
             except Exception as e:
                 logger.error(f"Error sending WhatsApp message: {type(e).__name__}: {e}")
                 return {"status": "error", "message": f"{type(e).__name__}: {str(e)}"}
+
+    async def send_interactive_message(self, recipient_phone: str, interactive: dict) -> dict:
+        if not settings.WHATSAPP_ACCESS_TOKEN:
+            return {"status": "simulated"}
+        url = f"{self.base_url}/{self.phone_number_id}/messages"
+        headers = {"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"}
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": recipient_phone.replace("+", "").replace(" ", "").replace("-", ""),
+            "type": "interactive",
+            "interactive": interactive,
+        }
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(url, headers=headers, json=payload, timeout=15.0)
+                response.raise_for_status()
+                return response.json()
+        except httpx.HTTPError:
+            logger.warning("WhatsApp rejected an interactive message; using text fallback")
+            return {"status": "error"}
 
     async def send_media_message(self, recipient_phone: str, media_url: str, caption: str = "") -> dict:
         """

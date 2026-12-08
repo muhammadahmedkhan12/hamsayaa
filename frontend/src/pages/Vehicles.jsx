@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
   Car,
-  Camera,
   Plus,
   FileSpreadsheet,
   Search,
@@ -13,20 +12,14 @@ import {
   X,
   UploadCloud,
   LogOut,
-  Sparkles,
-  UserCheck,
-  UserX,
-  ShieldCheck,
   Shield,
   User,
   Calendar,
-  Trash2,
-  Eye
+  Trash2
 } from 'lucide-react';
 import {
   fetchVehicleLogs,
   createVehicleLogApi,
-  simulateCameraEventApi,
   markVehicleExitApi,
   bulkImportVehiclesApi,
   fetchVisitorPasses,
@@ -41,6 +34,7 @@ export default function Vehicles() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTab, setSelectedTab] = useState('all');
+  const [now, setNow] = useState(Date.now);
 
   // Gate Passes State
   const [passes, setPasses] = useState([]);
@@ -63,27 +57,24 @@ export default function Vehicles() {
 
   // Modals
   const [showManualModal, setShowManualModal] = useState(false);
-  const [showCameraSimModal, setShowCameraSimModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
 
   // Form States
   const [manualPlate, setManualPlate] = useState('');
-  const [cameraPlate, setCameraPlate] = useState('KHI-1234');
-  const [cameraId, setCameraId] = useState('Gate-1-Entrance');
   const [importFile, setImportFile] = useState(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState('');
-
-  // Initial Load
-  useEffect(() => {
-    loadLogs();
-  }, []);
+  const [gateError, setGateError] = useState('');
+  const [admissionError, setAdmissionError] = useState('');
+  const [exitingId, setExitingId] = useState(null);
+  const [importReport, setImportReport] = useState(null);
 
   const loadLogs = async () => {
     setLoading(true);
-    const data = await fetchVehicleLogs();
-    setLogs(data || []);
+    const result = await fetchVehicleLogs();
+    if (result.status === 'error') setGateError(result.message);
+    else setLogs(result.logs);
     setLoading(false);
   };
 
@@ -91,14 +82,9 @@ export default function Vehicles() {
   const loadPasses = async () => {
     setPassesLoading(true);
     try {
-      const [passesData, residentsData] = await Promise.all([
-        fetchVisitorPasses(),
-        fetchResidents()
-      ]);
-      setPasses(passesData);
-      setResidents(residentsData);
-    } catch (err) {
-      console.error('Failed to load gate passes:', err);
+      const result = await fetchVisitorPasses();
+      if (result.status === 'error') setGateError(result.message);
+      else setPasses(result.passes);
     } finally {
       setPassesLoading(false);
     }
@@ -115,7 +101,7 @@ export default function Vehicles() {
       return;
     }
 
-    const result = await createVisitorPassApi(passFormData);
+    const result = await createVisitorPassApi({ ...passFormData, vehicle_plate: passFormData.vehicle_plate.trim() || null });
     if (result.status === 'success') {
       setShowCreatePassModal(false);
       resetPassForm();
@@ -139,7 +125,7 @@ export default function Vehicles() {
     setPassFormError('');
   };
 
-  const handleDeletePass = async (passId) => {
+  const handleCancelPass = async (passId) => {
     if (!window.confirm('Cancel this visitor pass?')) return;
     const result = await deleteVisitorPassApi(passId);
     if (result.status === 'success') {
@@ -147,13 +133,13 @@ export default function Vehicles() {
       setFeedbackMsg('Visitor pass cancelled');
       setTimeout(() => setFeedbackMsg(''), 4000);
     } else {
-      setFeedbackMsg('Failed to cancel pass: ' + (result.message || 'Unknown error'));
-      setTimeout(() => setFeedbackMsg(''), 4000);
+      setGateError(result.message);
     }
   };
 
   const handleVerifyPass = async () => {
-    if (!verifyCode.trim()) return;
+    if (verifying || !/^(?:[0-9]{6}|LV-[0-9]{4})$/.test(verifyCode.trim())) return;
+    setAdmissionError('');
     setVerifying(true);
     setVerifyResult(null);
     const result = await verifyVisitorPassApi(verifyCode.trim().toUpperCase());
@@ -162,13 +148,13 @@ export default function Vehicles() {
   };
 
   const getPassStatusBadge = (pass) => {
-    const now = new Date();
     const validFrom = pass.valid_from ? new Date(pass.valid_from) : null;
     const validUntil = pass.valid_until ? new Date(pass.valid_until) : null;
     
+    if (pass.revoked_at) return { label: 'Cancelled', class: 'bg-slate-100 text-slate-600', icon: null };
     if (!validFrom || !validUntil) return { label: 'Unknown', class: 'bg-slate-100 text-slate-600', icon: null };
     if (now < validFrom) return { label: 'Upcoming', class: 'bg-blue-50 text-blue-700 border-blue-200', icon: Calendar };
-    if (now > validUntil) return { label: 'Expired', class: 'bg-rose-50 text-rose-700 border-rose-200', icon: AlertTriangle };
+    if (now >= validUntil) return { label: 'Expired', class: 'bg-rose-50 text-rose-700 border-rose-200', icon: AlertTriangle };
     return { label: 'Active', class: 'bg-emerald-50 text-emerald-700 border-emerald-200', icon: CheckCircle2 };
   };
 
@@ -176,6 +162,7 @@ export default function Vehicles() {
     if (!isoString) return 'N/A';
     const date = new Date(isoString);
     return date.toLocaleString('en-PK', { 
+      timeZone: 'Asia/Karachi',
       day: '2-digit', 
       month: 'short', 
       year: 'numeric', 
@@ -189,24 +176,22 @@ export default function Vehicles() {
   useEffect(() => {
     loadLogs();
     loadPasses();
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
   }, []);
+  const isOverstaying = (log) => log.is_inside && log.stay_until && Date.parse(log.stay_until) <= now;
   const insideCount = logs.filter(l => l.is_inside).length;
-  const residentsInside = logs.filter(l => l.is_inside && l.is_registered).length;
-  const overstayCount = logs.filter(l => l.is_inside && l.is_flagged_overstay).length;
+  const overstayCount = logs.filter(isOverstaying).length;
 
   // Filtered Logs
   const filteredLogs = logs.filter((log) => {
     const q = searchQuery.toLowerCase();
     const plate = (log.vehicle_plate || '').toLowerCase();
-    const resName = (log.resident_name || '').toLowerCase();
-    const resUnit = (log.resident_unit || '').toLowerCase();
-    const matchesQuery = plate.includes(q) || resName.includes(q) || resUnit.includes(q);
+    const matchesQuery = plate.includes(q);
 
     let matchesTab = true;
     if (selectedTab === 'inside') matchesTab = log.is_inside;
-    else if (selectedTab === 'overstay') matchesTab = log.is_inside && log.is_flagged_overstay;
-    else if (selectedTab === 'residents') matchesTab = log.is_registered;
-    else if (selectedTab === 'visitors') matchesTab = !log.is_registered;
+    else if (selectedTab === 'overstay') matchesTab = isOverstaying(log);
     else if (selectedTab === 'passes') matchesTab = false; // passes tab shows passes, not logs
 
     return matchesQuery && matchesTab;
@@ -219,46 +204,47 @@ export default function Vehicles() {
     setSubmitting(true);
 
     const cleanPlate = manualPlate.trim().toUpperCase();
-    const res = await createVehicleLogApi({ vehicle_plate: cleanPlate, source: 'manual' });
+    const res = await createVehicleLogApi({ vehicle_plate: cleanPlate });
     if (res && res.log) {
       setLogs((prev) => [res.log, ...prev]);
       setShowManualModal(false);
       setManualPlate('');
       setFeedbackMsg(`Vehicle ${cleanPlate} logged at entrance.`);
       setTimeout(() => setFeedbackMsg(''), 4000);
+    } else {
+      setGateError(res.message);
     }
     setSubmitting(false);
   };
 
-  // Handle Camera Simulator Trigger
-  const handleCameraSimulate = async (e) => {
-    e.preventDefault();
-    if (!cameraPlate) return;
+  const handleAdmission = async () => {
     setSubmitting(true);
-
-    const cleanPlate = cameraPlate.trim().toUpperCase();
-    const res = await simulateCameraEventApi(cleanPlate, cameraId);
-    if (res && res.log) {
-      setLogs((prev) => [res.log, ...prev]);
-      setShowCameraSimModal(false);
-      setFeedbackMsg(`📷 ANPR Camera [${cameraId}] detected and logged ${cleanPlate}!`);
-      setTimeout(() => setFeedbackMsg(''), 4000);
-    }
+    setAdmissionError('');
+    const result = await createVehicleLogApi({ visitor_pass_id: verifyResult.pass_details.id });
     setSubmitting(false);
+    if (result.status === 'error') {
+      setAdmissionError(result.message);
+      return;
+    }
+    setLogs((prev) => [result.log, ...prev]);
+    setSelectedTab('all');
+    setShowVerifyPassModal(false);
+    setVerifyCode('');
+    setVerifyResult(null);
+    setFeedbackMsg(`Visitor vehicle ${result.log.vehicle_plate} admitted.`);
   };
 
-  // Handle Mark Exit
   const handleMarkExit = async (logId, plate) => {
-    await markVehicleExitApi(logId);
-    setLogs((prev) =>
-      prev.map((l) =>
-        l.id === logId
-          ? { ...l, exit_time: new Date().toISOString(), is_inside: false, is_flagged_overstay: false }
-          : l
-      )
-    );
-    setFeedbackMsg(`Vehicle ${plate} marked exited complex.`);
-    setTimeout(() => setFeedbackMsg(''), 4000);
+    setExitingId(logId);
+    setGateError('');
+    const result = await markVehicleExitApi(logId);
+    setExitingId(null);
+    if (result.status === 'error') {
+      setGateError(result.message);
+      return;
+    }
+    setLogs((prev) => prev.map((log) => log.id === logId ? result.log : log));
+    setFeedbackMsg(`Exit recorded for ${plate}.`);
   };
 
   // Handle Bulk Import
@@ -271,11 +257,9 @@ export default function Vehicles() {
     fd.append('file', importFile);
 
     const res = await bulkImportVehiclesApi(fd);
-    if (res) {
-      setShowImportModal(false);
+    setImportReport(res);
+    if (res.status === 'success') {
       setImportFile(null);
-      setFeedbackMsg(`Successfully imported vehicle log records!`);
-      setTimeout(() => setFeedbackMsg(''), 4000);
       loadLogs();
     }
     setSubmitting(false);
@@ -283,9 +267,10 @@ export default function Vehicles() {
 
   // Helper for Duration inside format
   const formatDuration = (log) => {
-    if (log.duration_minutes !== undefined && log.duration_minutes !== null) {
-      const hours = Math.floor(log.duration_minutes / 60);
-      const mins = log.duration_minutes % 60;
+    if (log.entry_time) {
+      const duration = Math.max(0, Math.floor((now - Date.parse(log.entry_time)) / 60_000));
+      const hours = Math.floor(duration / 60);
+      const mins = duration % 60;
       if (hours > 0) return `${hours}h ${mins}m`;
       return `${mins} mins`;
     }
@@ -294,6 +279,9 @@ export default function Vehicles() {
 
   return (
     <div className="space-y-6">
+      {gateError && !showManualModal && (
+        <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{gateError}</div>
+      )}
       {/* Toast Feedback Notification */}
       {feedbackMsg && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-lg flex items-center justify-between shadow-sm animate-fade-in">
@@ -310,33 +298,25 @@ export default function Vehicles() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-navy tracking-tight">Gate & Vehicle Entry Logs</h1>
+          <h1 className="text-2xl font-bold text-navy tracking-tight">Visitor Gate Logs</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Track residential and visitor vehicle access, flag overstay risks, and log gate entries.
+            Verify visitor passes and record guest vehicle arrivals and departures.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={loadLogs}
+            onClick={() => { setGateError(''); loadLogs(); loadPasses(); }}
             className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-medium text-xs rounded-lg shadow-xs transition-colors flex items-center gap-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
 
           <button
-            onClick={() => setShowCameraSimModal(true)}
-            className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-medium text-xs rounded-lg shadow-xs transition-colors flex items-center gap-1.5"
-            title="Simulate ANPR camera hardware trigger"
-          >
-            <Camera className="w-3.5 h-3.5 text-indigo-600" /> Simulate Camera ANPR
-          </button>
-
-          <button
-            onClick={() => setShowImportModal(true)}
+            onClick={() => { setImportReport(null); setShowImportModal(true); }}
             className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-medium text-xs rounded-lg shadow-xs transition-colors flex items-center gap-1.5"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600" /> Import Excel/CSV
+            <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600" /> Import CSV
           </button>
 
           <button
@@ -348,7 +328,7 @@ export default function Vehicles() {
           </button>
 
           <button
-            onClick={() => setShowManualModal(true)}
+            onClick={() => { setGateError(''); setShowManualModal(true); }}
             className="px-3.5 py-2 bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" /> Log Vehicle Entry
@@ -379,21 +359,11 @@ export default function Vehicles() {
         </div>
 
         <div className="bg-white p-4 rounded-lg border border-surface-border shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-emerald-50 flex items-center justify-center text-emerald-600 shrink-0">
-            <UserCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-xs font-medium text-slate-500">Registered Residents Inside</div>
-            <div className="text-xl font-bold text-emerald-700">{residentsInside}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-4 rounded-lg border border-surface-border shadow-xs flex items-center gap-3">
           <div className="w-10 h-10 rounded-lg bg-rose-50 flex items-center justify-center text-rose-600 shrink-0">
             <AlertTriangle className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs font-medium text-slate-500">Overstay Alerts (Risk)</div>
+            <div className="text-xs font-medium text-slate-500">Overstay Alerts</div>
             <div className="text-xl font-bold text-rose-700">{overstayCount}</div>
           </div>
         </div>
@@ -405,12 +375,7 @@ export default function Vehicles() {
           <div>
             <div className="text-xs font-medium text-slate-500">Active Visitor Passes</div>
             <div className="text-xl font-bold text-indigo-700">
-              {passes.filter(p => {
-                const now = new Date();
-                const vf = p.valid_from ? new Date(p.valid_from) : null;
-                const vu = p.valid_until ? new Date(p.valid_until) : null;
-                return vf && vu && vf <= now && vu >= now;
-              }).length}
+              {passes.filter(p => getPassStatusBadge(p).label === 'Active').length}
             </div>
           </div>
         </div>
@@ -423,8 +388,6 @@ export default function Vehicles() {
             { id: 'all', label: 'All Gate Logs' },
             { id: 'inside', label: `Currently Inside (${insideCount})` },
             { id: 'overstay', label: `Overstay Alerts (${overstayCount})` },
-            { id: 'residents', label: 'Registered Residents' },
-            { id: 'visitors', label: 'Visitors & Guests' },
             { id: 'passes', label: `Visitor Passes (${passes.length})` }
           ].map((tab) => (
             <button
@@ -441,28 +404,27 @@ export default function Vehicles() {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-200 w-64 shadow-xs">
+        {selectedTab !== 'passes' && <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-200 w-64 shadow-xs">
             <Search className="w-3.5 h-3.5 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search plate, unit, visitor..."
+              aria-label="Search visitor vehicle registrations"
+              placeholder="Search vehicle registration"
               className="bg-transparent text-xs text-slate-800 placeholder-slate-400 focus:outline-none w-full"
             />
-          </div>
-        </div>
+          </div>}
       </div>
 
       {/* Vehicles Table */}
-      <div className="bg-white rounded-lg border border-surface-border shadow-sm overflow-hidden">
+      {selectedTab !== 'passes' && <div className="bg-white rounded-lg border border-surface-border shadow-sm overflow-hidden">
         <div className="p-4 border-b border-surface-border bg-slate-50/50 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Car className="w-4 h-4 text-brand-500" />
             <h2 className="font-bold text-navy text-sm">Gate Entrance Records ({filteredLogs.length})</h2>
           </div>
-          <span className="text-xs text-slate-500 font-medium">Automatic Plate Registration Check</span>
+          <span className="text-xs text-slate-500 font-medium">Visitor vehicles only</span>
         </div>
 
         {loading ? (
@@ -470,7 +432,7 @@ export default function Vehicles() {
         ) : filteredLogs.length === 0 ? (
           <div className="p-12 text-center text-slate-500 space-y-2">
             <p className="text-sm font-semibold">No vehicle logs found for this filter.</p>
-            <p className="text-xs text-slate-400">Click "Log Vehicle Entry" or "Simulate Camera ANPR" to record an entry.</p>
+            <p className="text-xs text-slate-400">Verify a pass or select “Log Vehicle Entry” to record an arrival.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -479,7 +441,7 @@ export default function Vehicles() {
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
                   <th className="py-3 px-4">License Plate</th>
                   <th className="py-3 px-4">Access Status</th>
-                  <th className="py-3 px-4">Owner / Resident Unit</th>
+                  <th className="py-3 px-4">Departure</th>
                   <th className="py-3 px-4">Entry Time</th>
                   <th className="py-3 px-4">Duration Inside</th>
                   <th className="py-3 px-4">Source</th>
@@ -488,8 +450,7 @@ export default function Vehicles() {
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 {filteredLogs.map((log) => {
-                  const isOverstay = log.is_inside && log.is_flagged_overstay;
-                  const isResident = log.is_registered;
+                  const isOverstay = isOverstaying(log);
 
                   return (
                     <tr key={log.id} className="hover:bg-slate-50/80 transition-colors">
@@ -506,32 +467,18 @@ export default function Vehicles() {
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">
                             <AlertTriangle className="w-3 h-3 text-rose-600" /> OVERSTAY RISK
                           </span>
-                        ) : isResident ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]">
-                            <ShieldCheck className="w-3 h-3 text-emerald-600" /> RESIDENT
-                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10px]">
-                            VISITOR
+                            {log.is_inside ? 'INSIDE' : 'EXITED'}
                           </span>
                         )}
                       </td>
 
-                      {/* Resident Info */}
-                      <td className="py-3 px-4">
-                        {log.resident_unit ? (
-                          <div>
-                            <span className="font-bold text-slate-800 block">{log.resident_unit}</span>
-                            <span className="text-slate-500 text-[11px]">{log.resident_name || 'Registered Resident'}</span>
-                          </div>
-                        ) : (
-                          <span className="text-slate-400 italic">Unassigned Visitor</span>
-                        )}
-                      </td>
+                      <td className="py-3 px-4">{log.exit_time ? formatDateTime(log.exit_time) : '—'}</td>
 
                       {/* Entry Time */}
                       <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
-                        {log.entry_time ? String(log.entry_time).slice(0, 16).replace('T', ' ') : 'N/A'}
+                        {formatDateTime(log.entry_time)}
                       </td>
 
                       {/* Duration Inside */}
@@ -547,17 +494,8 @@ export default function Vehicles() {
                         )}
                       </td>
 
-                      {/* Ingestion Source */}
                       <td className="py-3 px-4">
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                          log.source === 'camera'
-                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                            : log.source === 'excel_import'
-                            ? 'bg-slate-100 text-slate-700 border-slate-200'
-                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        }`}>
-                          {log.source === 'camera' ? '📷 Camera ANPR' : log.source === 'excel_import' ? '📊 Excel Import' : '✍️ Manual'}
-                        </span>
+                        {{ visitor_pass: 'Verified pass', excel_import: 'CSV import', legacy: 'Historical entry' }[log.source] || 'Manual'}
                       </td>
 
                       {/* Actions */}
@@ -565,6 +503,7 @@ export default function Vehicles() {
                         {log.is_inside ? (
                           <button
                             onClick={() => handleMarkExit(log.id, log.vehicle_plate)}
+                            disabled={exitingId !== null}
                             className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] rounded transition-colors inline-flex items-center gap-1 shadow-xs"
                             title="Record vehicle departure from society"
                           >
@@ -581,7 +520,7 @@ export default function Vehicles() {
             </table>
           </div>
         )}
-      </div>
+      </div>}
 
       {/* Visitor Passes Table */}
       {selectedTab === 'passes' && (
@@ -592,7 +531,7 @@ export default function Vehicles() {
               <h2 className="font-bold text-navy text-sm">Visitor Passes ({passes.length})</h2>
             </div>
             <button
-              onClick={() => { resetPassForm(); setShowCreatePassModal(true); }}
+              onClick={async () => { resetPassForm(); setShowCreatePassModal(true); setResidents(await fetchResidents()); }}
               className="px-3 py-1.5 bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
             >
               <Plus className="w-3.5 h-3.5" /> Issue Pass
@@ -604,7 +543,7 @@ export default function Vehicles() {
           ) : passes.length === 0 ? (
             <div className="p-12 text-center text-slate-500 space-y-2">
               <p className="text-sm font-semibold">No visitor passes found.</p>
-              <p className="text-xs text-slate-400">Click "Issue Pass" to create a new gate pass for a guest.</p>
+              <p className="text-xs text-slate-400">Residents can ask the society’s WhatsApp assistant for a visitor pass.</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -613,7 +552,6 @@ export default function Vehicles() {
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
                     <th className="py-3 px-4">Pass Code</th>
                     <th className="py-3 px-4">Visitor</th>
-                    <th className="py-3 px-4">CNIC</th>
                     <th className="py-3 px-4">Vehicle</th>
                     <th className="py-3 px-4">Host Resident / Unit</th>
                     <th className="py-3 px-4">Validity</th>
@@ -635,9 +573,6 @@ export default function Vehicles() {
                             <User className="w-4 h-4 text-slate-400" />
                             <span className="font-medium text-slate-900">{pass.visitor_name}</span>
                           </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className="font-mono text-xs text-slate-600">{pass.visitor_cnic}</span>
                         </td>
                         <td className="py-3 px-4">
                           {pass.vehicle_plate ? (
@@ -675,17 +610,9 @@ export default function Vehicles() {
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-2">
-                            {status.label === 'Active' && (
-                              <button
-                                onClick={() => setVerifyResult({ status: 'valid', message: `✅ Pass ${pass.pass_code} is currently valid`, pass_details: pass })}
-                                className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
-                                title="This pass is active"
-                              >
-                                <CheckCircle2 className="w-4 h-4" />
-                              </button>
-                            )}
                             <button
-                              onClick={() => handleDeletePass(pass.id)}
+                              disabled={!['Active', 'Upcoming'].includes(status.label)}
+                              onClick={() => handleCancelPass(pass.id)}
                               className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                               title="Cancel pass"
                             >
@@ -721,6 +648,7 @@ export default function Vehicles() {
             </div>
 
             <form onSubmit={handleManualSubmit} className="space-y-4 pt-4">
+              {gateError && <p role="alert" className="text-xs text-red-700">{gateError}</p>}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">License Plate Number *</label>
                 <input
@@ -757,109 +685,7 @@ export default function Vehicles() {
         </div>
       )}
 
-      {/* MODAL 2: CAMERA ANPR SIMULATOR */}
-      {showCameraSimModal && (
-        <div className="fixed inset-0 bg-navy/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl border border-surface-border space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <Camera className="w-5 h-5 text-indigo-600" />
-                <div>
-                  <h3 className="font-bold text-navy text-base">Simulate ANPR Camera Trigger</h3>
-                  <p className="text-xs text-slate-500">Test automatic license plate recognition webhook</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowCameraSimModal(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCameraSimulate} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Camera Optical Sensor Location</label>
-                <select
-                  value={cameraId}
-                  onChange={(e) => setCameraId(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-indigo-500 focus:bg-white"
-                >
-                  <option value="Gate-1-Entrance">Gate 1 - Main Entrance (ANPR Optical)</option>
-                  <option value="Gate-2-Basement">Gate 2 - Basement Resident Ramp</option>
-                  <option value="Service-Gate-North">Service Gate - Utility & Delivery</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Detected License Plate *</label>
-                <div className="space-y-2">
-                  <input
-                    type="text"
-                    required
-                    value={cameraPlate}
-                    onChange={(e) => setCameraPlate(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-800 uppercase focus:outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] text-slate-400">Quick Test Samples:</span>
-                    <button
-                      type="button"
-                      onClick={() => setCameraPlate('KHI-1234')}
-                      className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-mono font-bold hover:bg-emerald-100"
-                    >
-                      KHI-1234 (Resident)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCameraPlate('KHI-5678')}
-                      className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-mono font-bold hover:bg-emerald-100"
-                    >
-                      KHI-5678 (Resident)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCameraPlate('LEB-9988')}
-                      className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-mono font-bold hover:bg-amber-100"
-                    >
-                      LEB-9988 (Visitor)
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-lg text-[11px] text-indigo-900 space-y-1">
-                <p className="font-bold flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                  Hardware-ready Webhook
-                </p>
-                <p>
-                  Hitting trigger dispatches to <code className="font-mono bg-white px-1 rounded">/api/v1/vehicles/camera-event</code> exactly as ANPR camera software will in production.
-                </p>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowCameraSimModal(false)}
-                  className="px-4 py-2 bg-slate-100 text-slate-600 text-xs font-semibold rounded-lg hover:bg-slate-200 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-4 py-2 bg-indigo-600 text-white text-xs font-semibold rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50"
-                >
-                  {submitting ? 'Triggering...' : 'Trigger Camera Detection'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 3: EXCEL / CSV BULK IMPORT */}
+      {/* Visitor register import */}
       {showImportModal && (
         <div className="fixed inset-0 bg-navy/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
           <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl border border-surface-border">
@@ -881,21 +707,31 @@ export default function Vehicles() {
                 <UploadCloud className="w-8 h-8 text-slate-400 mx-auto" />
                 <div className="text-xs text-slate-600">
                   <label className="font-bold text-brand-600 hover:underline cursor-pointer">
-                    Click to select CSV or Excel file
+                    Select visitor register CSV
                     <input
                       type="file"
-                      accept=".csv, .xlsx, .xls"
+                      accept=".csv"
                       onChange={(e) => setImportFile(e.target.files[0])}
                       className="hidden"
                     />
                   </label>
-                  <p className="text-[11px] text-slate-400 mt-1">Accepts gate registers or ANPR batch exports</p>
+                  <p className="text-[11px] text-slate-400 mt-1">Include a vehicle_plate column and optional entry_time with timezone.</p>
                 </div>
                 {importFile && (
                   <p className="text-xs font-bold text-navy font-mono">{importFile.name}</p>
                 )}
               </div>
 
+              {importReport && (
+                <div role="status" className="max-h-32 overflow-y-auto text-xs">
+                  {importReport.status === 'error' ? importReport.message : (
+                    <>
+                      <p>{importReport.records_processed} entries imported. {importReport.skipped.length} skipped.</p>
+                      {importReport.skipped.map(({ row, reason }) => <p key={row}>Row {row}: {reason}</p>)}
+                    </>
+                  )}
+                </div>
+              )}
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
@@ -909,7 +745,7 @@ export default function Vehicles() {
                   disabled={!importFile || submitting}
                   className="px-4 py-2 bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors disabled:opacity-50"
                 >
-                  {submitting ? 'Importing...' : 'Upload & Ingest Logs'}
+                  {submitting ? 'Importing...' : 'Import visitor entries'}
                 </button>
               </div>
             </form>
@@ -1006,7 +842,9 @@ export default function Vehicles() {
                   <option value={6}>6 Hours</option>
                   <option value={8}>8 Hours</option>
                   <option value={12}>12 Hours</option>
-                  <option value={24}>24 Hours</option>
+                  {[1, 2, 3, 4, 5, 6, 7].map((days) => (
+                    <option key={days} value={days * 24}>{days} {days === 1 ? 'Day' : 'Days'}</option>
+                  ))}
                 </select>
               </div>
 
@@ -1040,7 +878,7 @@ export default function Vehicles() {
                 <Shield className="w-5 h-5 text-indigo-600" />
                 <div>
                   <h3 className="font-bold text-navy text-base">Verify Pass Code</h3>
-                  <p className="text-xs text-slate-500">Gate keeper verification</p>
+                  <p className="text-xs text-slate-500">Match the code to the visitor and vehicle</p>
                 </div>
               </div>
               <button
@@ -1057,8 +895,10 @@ export default function Vehicles() {
                 <input
                   type="text"
                   value={verifyCode}
-                  onChange={(e) => setVerifyCode(e.target.value.toUpperCase())}
-                  placeholder="e.g., LV-4821"
+                  onChange={(e) => { setVerifyCode(e.target.value.toUpperCase()); setVerifyResult(null); setAdmissionError(''); }}
+                  disabled={verifying || submitting}
+                  placeholder="e.g. 043821"
+                  maxLength={7}
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-800 focus:outline-none focus:border-indigo-500 focus:bg-white"
                   onKeyDown={(e) => e.key === 'Enter' && handleVerifyPass()}
                   autoFocus
@@ -1066,7 +906,7 @@ export default function Vehicles() {
               </div>
               <button
                 onClick={handleVerifyPass}
-                disabled={verifying || !verifyCode.trim()}
+                disabled={verifying || submitting || !/^(?:[0-9]{6}|LV-[0-9]{4})$/.test(verifyCode.trim())}
                 className="w-full py-2.5 bg-indigo-600 text-white text-xs font-semibold rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50"
               >
                 {verifying ? (
@@ -1104,6 +944,17 @@ export default function Vehicles() {
                           {verifyResult.pass_details.vehicle_plate && <p><strong>Vehicle:</strong> {verifyResult.pass_details.vehicle_plate}</p>}
                           {verifyResult.pass_details.resident_name && <p><strong>Host:</strong> {verifyResult.pass_details.resident_name} ({verifyResult.pass_details.resident_unit})</p>}
                           <p><strong>Valid:</strong> {formatDateTime(verifyResult.pass_details.valid_from)} to {formatDateTime(verifyResult.pass_details.valid_until)}</p>
+                          {verifyResult.pass_details.vehicle_plate && (
+                            <button
+                              type="button"
+                              onClick={handleAdmission}
+                              disabled={submitting}
+                              className="mt-2 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                            >
+                              {submitting ? 'Recording…' : 'Confirm vehicle entry'}
+                            </button>
+                          )}
+                          {admissionError && <p role="alert" className="text-xs text-red-700">{admissionError}</p>}
                         </div>
                       )}
                     </div>

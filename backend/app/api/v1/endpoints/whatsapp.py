@@ -4,7 +4,14 @@ from app.core.security import verify_whatsapp_signature
 from app.db.supabase import db_service
 from app.services.gemini import gemini_engine
 from app.services.whatsapp import whatsapp_service
+from app.services.amenity_booking import amenities_menu, amenity_selection, resident_reservations
+from app.services.complaint_booking import complaint_booking
+from app.services.resident_actions import complaint_action, dues_status, gate_menu, poll_action, resident_menu
+from app.services.whatsapp_choices import read_selection
+import asyncio
+import json
 import logging
+from time import monotonic
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -41,6 +48,41 @@ async def verify_webhook(
     raise HTTPException(status_code=400, detail="Missing verification parameters")
 
 
+def handle_resident_interaction(resident, value, is_form):
+    fields = None
+    if is_form:
+        try:
+            fields = json.loads(value)
+        except (ValueError, TypeError):
+            return {"reply_text": "This form response was unreadable. Please open the form again."}
+        value = fields.get("flow_token") if isinstance(fields, dict) else None
+    selection = read_selection(resident["id"], value) if isinstance(value, str) else None
+    if not selection or (selection[0] == "gate_form") != is_form:
+        return {**resident_menu(resident), "reply_text": "This selection expired. Reply with your request to continue."}
+    action, args = selection
+    if action == "gate_menu":
+        return gate_menu(resident)
+    if action in {"gate_form", "gate_confirm", "gate_cancel"}:
+        return gemini_engine.handle_gate_interaction(resident, action, args, fields)
+    if not db_service.client:
+        return {"reply_text": "This service is temporarily unavailable. Please try again."}
+    if action in {"availability", "other_time", "technician", "technicians"}:
+        return complaint_booking.handle_tap(resident, action, args)
+    if action == "amenities":
+        return amenities_menu(resident, int(args[0]) if args else 0)
+    if action in {"amenity_days", "amenity_slots", "amenity_party", "amenity_confirm", "amenity_reserve"}:
+        return amenity_selection(resident, action, args)
+    if action in {"amenity_bookings", "amenity_details", "amenity_cancel"}:
+        return resident_reservations(resident, action, args)
+    if action in {"complaint_status", "complaint_detail", "complaint_close"}:
+        return complaint_action(resident, action, args)
+    if action in {"polls", "poll_options", "poll_vote"}:
+        return poll_action(resident, action, args)
+    if action == "dues":
+        return dues_status(resident)
+    return resident_menu(resident)
+
+
 async def process_inbound_message(
     msg_id: str,
     sender_phone: str,
@@ -53,6 +95,7 @@ async def process_inbound_message(
     Background worker that executes database lookups, Gemini AI inference,
     and outbound WhatsApp dispatch asynchronously without holding up Meta's webhook ACK.
     """
+    started = monotonic()
     try:
         clean_phone = sender_phone.replace("+", "").replace(" ", "").replace("-", "")
         formatted_phone = "+" + clean_phone
@@ -81,8 +124,15 @@ async def process_inbound_message(
             print(f"--> DOWNLOADING {msg_type.upper()} MEDIA {media_id}...")
             media_bytes = await whatsapp_service.download_media(media_id)
 
-        print(f"--> INVOKING GEMINI AI ENGINE FOR {resident.get('name')} (Type: {msg_type})...")
-        if msg_type in ["audio", "voice"] and media_bytes:
+        if msg_type in {"interactive", "flow_reply"}:
+            try:
+                ai_response = await asyncio.to_thread(
+                    handle_resident_interaction, resident, message_text, msg_type == "flow_reply"
+                )
+            except Exception:
+                logger.exception("Could not complete WhatsApp selection")
+                ai_response = {"reply_text": "I couldn't complete that selection. Please try again."}
+        elif msg_type in ["audio", "voice"] and media_bytes:
             ai_response = await gemini_engine.transcribe_and_process_audio(
                 resident=resident,
                 audio_bytes=media_bytes,
@@ -103,10 +153,13 @@ async def process_inbound_message(
             )
 
         reply_text = ai_response.get("reply_text", "Thank you for contacting Hamsayaa Society Concierge.")
-        try:
-            print(f"--> AI REPLY GENERATED: '{reply_text.encode('ascii', 'replace').decode('ascii')}'")
-        except Exception:
-            pass
+
+        interactive = ai_response.get("interactive")
+        if interactive:
+            result = await whatsapp_service.send_interactive_message(formatted_phone, interactive)
+            if result.get("status") != "error":
+                logger.info("WhatsApp interactive response type=%s latency_ms=%d", msg_type, (monotonic() - started) * 1000)
+                return
 
         # 4. Dispatch Outbound WhatsApp Response
         # Large staff directories can exceed the WhatsApp text-message limit.
@@ -119,10 +172,8 @@ async def process_inbound_message(
                 return
             reply_text = reply_text[split_at:].lstrip("\n")
         outbound_res = await whatsapp_service.send_text_message(formatted_phone, reply_text)
-        try:
-            print(f"--> OUTBOUND DISPATCH RESULT: {outbound_res}")
-        except Exception:
-            pass
+        logger.info("WhatsApp text response type=%s status=%s latency_ms=%d",
+                    msg_type, outbound_res.get("status", "accepted"), (monotonic() - started) * 1000)
 
     except Exception as e:
         print(f"--> EXCEPTION IN ASYNC MESSAGE PROCESSOR: {e}")
@@ -144,9 +195,8 @@ async def handle_whatsapp_event(request: Request, background_tasks: BackgroundTa
         return {"status": "ignored", "reason": "Empty request body"}
 
     # 1. HMAC SHA-256 Signature Verification
-    if settings.WHATSAPP_APP_SECRET and signature_header:
-        if not verify_whatsapp_signature(body_bytes, signature_header):
-            logger.debug("WhatsApp HMAC signature mismatch. Bypassing for local development testing.")
+    if not verify_whatsapp_signature(body_bytes, signature_header):
+        raise HTTPException(status_code=403, detail="Invalid WhatsApp signature")
 
     try:
         payload = await request.json()
@@ -209,15 +259,23 @@ async def handle_whatsapp_event(request: Request, background_tasks: BackgroundTa
             media_id = msg.get(msg_type, {}).get("id")
             mime_type = msg.get(msg_type, {}).get("mime_type", "audio/ogg")
             print(f"--> INCOMING VOICE NOTE FROM {sender_phone} (Msg ID: {msg_id}, Media ID: {media_id})")
+        elif msg_type == "interactive":
+            interactive = msg.get("interactive", {})
+            kind = interactive.get("type")
+            if kind in {"list_reply", "button_reply"}:
+                message_text = interactive.get(kind, {}).get("id", "")
+            elif kind == "nfm_reply":
+                msg_type = "flow_reply"
+                message_text = interactive.get(kind, {}).get("response_json", "")
         elif msg_type == "image":
             image_obj = msg.get("image", {})
             media_id = image_obj.get("id")
             message_text = image_obj.get("caption", "")
             mime_type = image_obj.get("mime_type", "image/jpeg")
-            print(f"--> INCOMING IMAGE FROM {sender_phone} (Msg ID: {msg_id}, Media ID: {media_id}, Caption: '{message_text}')")
+            logger.info("Received WhatsApp image message %s", msg_id)
         else:
             message_text = msg.get("text", {}).get("body", "")
-            print(f"--> INCOMING MESSAGE FROM {sender_phone} (Msg ID: {msg_id}): '{message_text}'")
+            logger.info("Received WhatsApp text message %s", msg_id)
 
         if not sender_phone or (not message_text and not media_id):
             return {"status": "ignored", "reason": "Empty sender phone, text, and media payload"}

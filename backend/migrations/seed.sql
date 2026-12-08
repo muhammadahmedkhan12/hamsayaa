@@ -148,7 +148,7 @@ VALUES
     'Tariq Mahmood',
     '42101-9988776-5',
     'KHI-8921',
-    'LV-9821',
+    '098211',
     NOW() - INTERVAL '2 hours',
     NOW() + INTERVAL '4 hours'
 ) ON CONFLICT (id) DO NOTHING;

@@ -147,7 +147,6 @@ export default function Dashboard() {
   const flaggedOverstays = summary?.flagged_overstays_count ?? 0;
   const complaints = summary?.recent_complaints ?? [];
   const overdueInvoices = summary?.overdue_invoices ?? [];
-  const activeVisitorPasses = summary?.active_passes ?? [];
   const flaggedVehicles = summary?.flagged_overstays ?? (summary?.vehicle_logs?.filter(v => v.is_flagged_overstay || v.isFlaggedOverstay) ?? []);
   const vehicleLogs = summary?.vehicle_logs ?? [];
 
@@ -166,17 +165,14 @@ export default function Dashboard() {
     : 'All maintenance dues cleared · 0 overdue';
 
   // Meaningful context snippet for Card 3 (Active Guest Passes)
-  const latestPass = activeVisitorPasses[0];
-  const activePassInfo = latestPass
-    ? `Active: ${latestPass.visitor_name || latestPass.visitorName || 'Guest'} (${latestPass.vehicle_plate || latestPass.vehiclePlate || 'Gate'} · Unit ${latestPass.residents?.unit_number || latestPass.unit || '221'} · Pass ${latestPass.pass_code || latestPass.code || 'VP'}${activePasses > 1 ? ` · ${activePasses} active passes` : ''})`
-    : activePasses > 0
+  const activePassInfo = activePasses > 0
     ? `${activePasses} guest passes active at gate`
     : 'Gate security active · 0 visitor passes';
 
   // Meaningful context snippet for Card 4 (Flagged Overstays)
   const latestOverstay = flaggedVehicles[0];
   const overstayInfo = latestOverstay
-    ? `Flagged overstay: ${latestOverstay.vehicle_plate || latestOverstay.vehiclePlate || 'Vehicle'} (Unregistered visitor · 0-min grace policy · Security notified)`
+    ? `Flagged overstay: ${latestOverstay.vehicle_plate || latestOverstay.vehiclePlate || 'Vehicle'} (Visitor vehicle still inside)`
     : flaggedOverstays > 0
     ? `${flaggedOverstays} visitor vehicles exceeding allowed duration`
     : 'Security active · All visitor gates clear';
@@ -414,7 +410,7 @@ export default function Dashboard() {
             </div>
             <div>
               <h3 className="font-bold text-sm">IMMEDIATE OVERSTAY ALERT ({flaggedOverstays} Visitor Vehicles Flagged)</h3>
-              <p className="text-xs text-red-100 mt-0.5">Unregistered visitor vehicles have exceeded their pre-approved pass duration (0-minute grace policy).</p>
+              <p className="text-xs text-red-100 mt-0.5">Visitor vehicles are still inside after their permitted stay.</p>
             </div>
           </div>
 
@@ -489,7 +485,7 @@ export default function Dashboard() {
           <div className="p-4 border-b border-surface-border bg-slate-50/50 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Car className="w-4 h-4 text-navy" />
-              <h2 className="font-bold text-navy text-sm">Live Gate & Vehicle Logs</h2>
+              <h2 className="font-bold text-navy text-sm">Recent Visitor Vehicle Logs</h2>
             </div>
             <a href="/vehicles" className="text-xs font-semibold text-brand-600 hover:text-brand-700">View Gate Logs</a>
           </div>
@@ -500,7 +496,6 @@ export default function Dashboard() {
                 const plate = vl.vehicle_plate || vl.vehiclePlate || 'KHI-0000';
                 const visitor = vl.visitor_name || vl.visitorName || 'Visitor';
                 const isOverstay = vl.is_flagged_overstay || vl.isFlaggedOverstay;
-                const isRegistered = vl.is_registered || vl.isRegistered;
 
                 return (
                   <div key={i} className="p-4 hover:bg-slate-50/60 transition-colors flex items-center justify-between">
@@ -518,10 +513,8 @@ export default function Dashboard() {
                       <span className="status-pill status-pill-overdue flex items-center gap-1">
                         <ShieldAlert className="w-3 h-3" /> OVERSTAY
                       </span>
-                    ) : isRegistered ? (
-                      <span className="status-pill status-pill-paid">RESIDENT</span>
                     ) : (
-                      <span className="status-pill bg-blue-50 text-blue-700 border border-blue-200 font-bold">GUEST PASS</span>
+                      <span className="status-pill bg-blue-50 text-blue-700 border border-blue-200 font-bold">{vl.exit_time ? 'EXITED' : 'VISITOR'}</span>
                     )}
                   </div>
                 );

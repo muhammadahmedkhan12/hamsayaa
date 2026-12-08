@@ -8,6 +8,20 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+def enrich_vehicle_log(log: dict, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    end = datetime.fromisoformat(log["exit_time"]) if log.get("exit_time") else now
+    entry = datetime.fromisoformat(log["entry_time"]) if log.get("entry_time") else end
+    inside = not log.get("exit_time")
+    deadline = log.get("stay_until")
+    return {
+        **log,
+        "is_inside": inside,
+        "is_flagged_overstay": bool(inside and deadline and now >= datetime.fromisoformat(deadline)),
+        "duration_minutes": max(0, int((end - entry).total_seconds() // 60)),
+    }
+
+
 # Redis client fallback for dual-persistence document URLs & session caches
 try:
     from upstash_redis import Redis
@@ -581,23 +595,22 @@ class DatabaseService:
 
 
     # VEHICLE LOGS & PASSES
-    def get_vehicle_logs(self, society_id: str):
+    def get_vehicle_logs(self, society_id: str, limit: int = 1000):
         if not self.client:
             return []
-        res = self.client.table("vehicle_logs").select("*").eq("society_id", society_id).order("entry_time", desc=True).execute()
-        return res.data
+        response = self.client.table("vehicle_logs").select("*").eq(
+            "society_id", society_id
+        ).order("entry_time", desc=True).limit(limit).execute()
+        return response.data or []
 
-    def get_visitor_passes(self, society_id: str):
+    def get_visitor_overstays(self, society_id: str):
         if not self.client:
             return []
-        res = self.client.table("visitor_passes").select("*, residents(name, unit_number, building)").eq("society_id", society_id).execute()
-        return res.data
-
-    def get_unregistered_overstays(self, society_id: str):
-        if not self.client:
-            return []
-        res = self.client.table("vehicle_logs").select("*").eq("society_id", society_id).eq("is_flagged_overstay", True).execute()
-        return res.data
+        now = datetime.now(timezone.utc)
+        response = self.client.table("vehicle_logs").select("*").eq(
+            "society_id", society_id
+        ).is_("exit_time", "null").lte("stay_until", now.isoformat()).execute()
+        return [enrich_vehicle_log(log, now) for log in response.data or []]
 
     # DASHBOARD AGGREGATED METRICS
     def get_dashboard_summary(self, society_id: str):
@@ -611,7 +624,6 @@ class DatabaseService:
                 "flagged_overstays_count": 0,
                 "recent_complaints": [],
                 "overdue_invoices": [],
-                "active_passes": [],
                 "flagged_overstays": [],
                 "vehicle_logs": []
             }
@@ -625,21 +637,23 @@ class DatabaseService:
             overdue_invs = [i for i in invoices if i.get("status") == "overdue"]
             overdue_total = sum(float(i.get("total_payable") or i.get("total_amount") or i.get("society_maintenance_fee") or 0.0) for i in overdue_invs)
 
-            passes = self.get_visitor_passes(society_id)
-            overstays = self.get_unregistered_overstays(society_id)
+            now = datetime.now(timezone.utc).isoformat()
+            passes = self.client.table("visitor_passes").select("id", count="exact", head=True).eq(
+                "society_id", society_id
+            ).is_("revoked_at", "null").lte("valid_from", now).gt("valid_until", now).execute()
+            overstays = self.get_visitor_overstays(society_id)
 
             return {
                 "open_tickets_count": len(open_tickets),
                 "needs_human_review_count": len(human_review),
                 "overdue_dues_total": overdue_total,
                 "overdue_count": len(overdue_invs),
-                "active_passes_count": len(passes),
+                "active_passes_count": passes.count or 0,
                 "flagged_overstays_count": len(overstays),
                 "recent_complaints": complaints[:5],
                 "overdue_invoices": overdue_invs[:5],
-                "active_passes": passes[:5],
                 "flagged_overstays": overstays[:5],
-                "vehicle_logs": self.get_vehicle_logs(society_id)[:5]
+                "vehicle_logs": [enrich_vehicle_log(log) for log in self.get_vehicle_logs(society_id, limit=5)]
             }
         except Exception as e:
             logger.error(f"Error computing dashboard summary (database may be paused or unreachable): {e}")
@@ -652,7 +666,6 @@ class DatabaseService:
                 "flagged_overstays_count": 0,
                 "recent_complaints": [],
                 "overdue_invoices": [],
-                "active_passes": [],
                 "flagged_overstays": [],
                 "vehicle_logs": []
             }
@@ -883,70 +896,6 @@ class DatabaseService:
             return None
 
     # VEHICLES & GATE LOGS
-    def get_registered_vehicles(self, society_id: str):
-        if not self.client:
-            return []
-        try:
-            res = self.client.table("registered_vehicles").select("*, residents(name, unit_number, building)").eq("society_id", society_id).execute()
-            return res.data or []
-        except Exception as e:
-            logger.error(f"Error fetching registered vehicles: {e}")
-            return []
-
-    def get_vehicle_logs(self, society_id: str):
-        if not self.client:
-            return []
-        try:
-            res = self.client.table("vehicle_logs").select("*").eq("society_id", society_id).order("entry_time", desc=True).execute()
-            return res.data or []
-        except Exception as e:
-            logger.error(f"Error fetching vehicle logs: {e}")
-            return []
-
-    def create_vehicle_log(self, log_data: dict):
-        if not self.client:
-            return None
-        try:
-            plate = log_data.get("vehicle_plate", "").strip().upper()
-            society_id = log_data.get("society_id")
-
-            # Check if plate is registered in society
-            reg_res = self.client.table("registered_vehicles").select("*, residents(name, unit_number, building)").eq("society_id", society_id).ilike("vehicle_plate", plate).execute()
-            is_reg = bool(reg_res.data and len(reg_res.data) > 0)
-            
-            insert_payload = {
-                "society_id": society_id,
-                "vehicle_plate": plate,
-                "entry_time": log_data.get("entry_time") or datetime.now(timezone.utc).isoformat(),
-                "source": log_data.get("source", "manual"),
-                "is_registered": is_reg,
-                "is_flagged_overstay": False if is_reg else log_data.get("is_flagged_overstay", False)
-            }
-            res = self.client.table("vehicle_logs").insert(insert_payload).execute()
-            created_log = res.data[0] if res.data else None
-            
-            if created_log and is_reg:
-                created_log["resident_info"] = reg_res.data[0].get("residents")
-
-            return created_log
-        except Exception as e:
-            logger.error(f"Error creating vehicle log: {e}")
-            return None
-
-    def mark_vehicle_exit(self, log_id: str):
-        if not self.client:
-            return None
-        try:
-            exit_ts = datetime.now(timezone.utc).isoformat()
-            res = self.client.table("vehicle_logs").update({
-                "exit_time": exit_ts,
-                "is_flagged_overstay": False
-            }).eq("id", log_id).execute()
-            return res.data[0] if res.data else None
-        except Exception as e:
-            logger.error(f"Error marking vehicle exit {log_id}: {e}")
-            return None
-
     # AMENITIES & FACILITIES
     def get_amenities(self, society_id: str):
         if not self.client:
@@ -1371,103 +1320,34 @@ class DatabaseService:
         Strictly rejects votes if the poll is closed or if the expiry timer has elapsed.
         """
         clean_opt = selected_option.strip()
+        if self.client:
+            result = self.client.rpc("cast_resident_poll_vote", {
+                "p_poll": poll_id, "p_resident": resident_id, "p_option": clean_opt,
+            }).execute().data
+            return result or {"status": "error"}
 
-        # 0. Check poll status and expiry
+        # Local demonstrations without a database use the in-memory poll store.
         poll = self.get_poll_by_id(poll_id)
         if not poll:
-            return {"status": "not_found", "message": "Poll does not exist"}
-
-        is_closed = poll.get("is_closed", False)
-        expiry_str = poll.get("expiry_timestamp")
-        if not is_closed and expiry_str:
-            try:
-                expiry_dt = datetime.fromisoformat(expiry_str.replace("Z", "+00:00"))
-                if datetime.now(timezone.utc) > expiry_dt:
-                    is_closed = True
-                    # Auto-close expired poll in Supabase
-                    if self.client:
-                        try:
-                            self.client.table("polls").update({"is_closed": True}).eq("id", poll_id).execute()
-                        except Exception as e:
-                            logger.debug(f"Auto-closing poll in DB error: {e}")
-            except Exception:
-                pass
-
-        if is_closed:
-            return {
-                "status": "expired",
-                "poll_title": poll.get("title"),
-                "message": "Voting for this poll has ended. No further votes can be accepted."
-            }
-
-        # 1. Check if resident already voted in Supabase
-        if self.client:
-            try:
-                check = self.client.table("poll_votes").select("*").eq("poll_id", poll_id).eq("resident_id", resident_id).execute()
-                if check.data and len(check.data) > 0:
-                    existing_vote = check.data[0]
-                    existing_opt = existing_vote.get("selected_option")
-                    # If choice is identical, report already voted
-                    if clean_opt.strip().lower() == str(existing_opt).strip().lower():
-                        return {
-                            "status": "already_voted",
-                            "existing_option": existing_opt,
-                            "vote": existing_vote
-                        }
-                    # If choice is different, update existing vote (enforcing 1 vote per unit)
-                    upd_res = self.client.table("poll_votes").update({
-                        "selected_option": clean_opt,
-                        "created_at": datetime.now(timezone.utc).isoformat()
-                    }).eq("id", existing_vote["id"]).execute()
-                    updated_record = upd_res.data[0] if upd_res.data else {**existing_vote, "selected_option": clean_opt}
-                    return {
-                        "status": "updated",
-                        "previous_option": existing_opt,
-                        "new_option": clean_opt,
-                        "vote": updated_record
-                    }
-            except Exception as e:
-                logger.warning(f"Supabase check/update existing vote failed: {e}")
-
-        # Check fallback votes
-        for v in self._fallback_poll_votes:
-            if str(v.get("poll_id")) == str(poll_id) and str(v.get("resident_id")) == str(resident_id):
-                prev_opt = v.get("selected_option")
-                if clean_opt.strip().lower() == str(prev_opt).strip().lower():
-                    return {
-                        "status": "already_voted",
-                        "existing_option": prev_opt,
-                        "vote": v
-                    }
-                v["selected_option"] = clean_opt
-                v["created_at"] = datetime.now(timezone.utc).isoformat()
-                return {
-                    "status": "updated",
-                    "previous_option": prev_opt,
-                    "new_option": clean_opt,
-                    "vote": v
-                }
-
-        # 2. Insert new vote
-        vote_record = {
-            "id": str(uuid.uuid4()),
-            "poll_id": poll_id,
-            "resident_id": resident_id,
-            "selected_option": clean_opt,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        }
-
-        if self.client:
-            try:
-                res = self.client.table("poll_votes").insert(vote_record).execute()
-                if res.data:
-                    return {"status": "success", "vote": res.data[0]}
-            except Exception as e:
-                logger.warning(f"Supabase insert poll_vote failed: {e}")
-
-        # In-memory fallback
-        self._fallback_poll_votes.append(vote_record)
-        return {"status": "success", "vote": vote_record}
+            return {"status": "not_found"}
+        expiry = poll.get("expiry_timestamp")
+        if poll.get("is_closed") or (expiry and datetime.fromisoformat(expiry) <= datetime.now(timezone.utc)):
+            return {"status": "expired", "poll_title": poll.get("title")}
+        if clean_opt not in (poll.get("options") or []):
+            return {"status": "invalid_option"}
+        for vote in self._fallback_poll_votes:
+            if vote["poll_id"] == poll_id and vote["resident_id"] == resident_id:
+                previous = vote["selected_option"]
+                if previous == clean_opt:
+                    return {"status": "already_voted", "existing_option": previous}
+                vote["selected_option"] = clean_opt
+                vote["created_at"] = datetime.now(timezone.utc).isoformat()
+                return {"status": "updated", "previous_option": previous, "new_option": clean_opt}
+        self._fallback_poll_votes.append({
+            "id": str(uuid.uuid4()), "poll_id": poll_id, "resident_id": resident_id,
+            "selected_option": clean_opt, "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        return {"status": "success"}
 
     def delete_poll(self, poll_id: str) -> bool:
         """

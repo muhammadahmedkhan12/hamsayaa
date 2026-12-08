@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   fetchAmenities,
+  fetchAmenityReservations,
   createAmenityApi,
   updateAmenityApi,
   deleteAmenityApi
@@ -42,6 +43,9 @@ export default function Amenities() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState('All');
+  const [reservations, setReservations] = useState(null);
+  const [showReservations, setShowReservations] = useState(false);
+  const [reservationError, setReservationError] = useState('');
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
@@ -71,6 +75,21 @@ export default function Amenities() {
     setAmenities(data || []);
     setLoading(false);
   };
+
+  const openReservations = async () => {
+    setShowReservations(true);
+    setReservations(null);
+    setReservationError('');
+    try {
+      setReservations(await fetchAmenityReservations());
+    } catch {
+      setReservationError('Could not load reservations. Please try again.');
+    }
+  };
+
+  const reservationDate = new Intl.DateTimeFormat('en-PK', {
+    timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short',
+  });
 
   // Helper for Category Icons
   const getAmenityIcon = (name = '') => {
@@ -212,6 +231,12 @@ export default function Amenities() {
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-brand-600' : ''}`} /> Refresh
           </button>
           <button
+            onClick={openReservations}
+            className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-medium text-xs rounded-lg flex items-center gap-1.5"
+          >
+            <Calendar className="w-4 h-4" /> Reservations
+          </button>
+          <button
             onClick={() => setShowAddModal(true)}
             className="px-3.5 py-2 bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
           >
@@ -232,7 +257,7 @@ export default function Amenities() {
           </p>
           <p>
             Any schedules, ladies-only hours, or rules updated in this tab are <span className="font-semibold text-slate-800">instantly injected into Gemini's context</span>.
-            When residents ask on WhatsApp (e.g. <i>"What are the gym hours?"</i> or <i>"Can I book the event hall for Saturday?"</i>), the AI answers dynamically using these records without needing any code changes.
+            For WhatsApp reservations, enable advance booking and set daily hours such as 06:00 - 22:00 Daily and a capacity.
           </p>
         </div>
       </div>
@@ -415,6 +440,36 @@ export default function Amenities() {
           </div>
         )}
       </div>
+
+      {showReservations && (
+        <div className="fixed inset-0 bg-navy/40 z-50 flex items-center justify-center p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="reservation-title"
+            className="bg-white rounded-xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-5 shadow-xl">
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <h2 id="reservation-title" className="font-bold text-navy">Upcoming reservations</h2>
+              <button onClick={() => setShowReservations(false)} aria-label="Close reservations">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {reservationError ? (
+              <p role="alert" className="text-red-700 text-sm">{reservationError}</p>
+            ) : reservations === null ? (
+              <p role="status" className="text-slate-500 text-sm">Loading reservations…</p>
+            ) : reservations.length === 0 ? (
+              <p className="text-slate-500 text-sm">No upcoming reservations.</p>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {reservations.map((booking) => (
+                  <li key={booking.id} className="py-3 text-sm">
+                    <p className="font-semibold text-navy">{booking.amenities?.name} · {reservationDate.formatRange(new Date(booking.start_time), new Date(booking.end_time))} PKT</p>
+                    <p className="text-slate-600">{booking.residents?.name} · {booking.residents?.building} {booking.residents?.unit_number} · {booking.party_size} {booking.party_size === 1 ? 'person' : 'people'} · {booking.status}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
 
       {/* ADD FACILITY MODAL */}
       {showAddModal && (

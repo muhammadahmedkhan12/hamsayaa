@@ -63,9 +63,6 @@ export default function Settings() {
     due_day_of_month: 10,
 
     // Gate & Security
-    visitor_pass_validity_hours: 4,
-    overstay_alert_threshold_hours: 3,
-    auto_flag_unregistered_vehicles: true,
 
     // AI & WhatsApp Automation
     resident_closure_enabled: true,
@@ -165,9 +162,6 @@ export default function Settings() {
         base_maintenance_fee: op.base_maintenance_fee || 8500.00,
         late_payment_surcharge: op.late_payment_surcharge || 500.00,
         due_day_of_month: op.due_day_of_month || 10,
-        visitor_pass_validity_hours: op.visitor_pass_validity_hours || 4,
-        overstay_alert_threshold_hours: op.overstay_alert_threshold_hours || 3,
-        auto_flag_unregistered_vehicles: op.auto_flag_unregistered_vehicles ?? true,
         resident_closure_enabled: op.resident_closure_enabled ?? true,
         smart_duplicate_matching_enabled: op.smart_duplicate_matching_enabled ?? true
       });
@@ -396,58 +390,14 @@ export default function Settings() {
           <div className="border-b border-slate-100 pb-3">
             <h2 className="text-sm font-bold text-navy flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-brand-500" />
-              Visitor Passes & Vehicle Overstay Security Thresholds
+              Visitor entry rules
             </h2>
-            <p className="text-xs text-slate-500">Security parameters enforced at the entrance gate.</p>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-700">Visitor Pass Validity Window</label>
-              <p className="text-[11px] text-slate-500">Maximum duration a generated pass code remains valid for entry.</p>
-              <select
-                value={formData.visitor_pass_validity_hours}
-                onChange={(e) => setFormData({ ...formData, visitor_pass_validity_hours: parseInt(e.target.value) || 4 })}
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-brand-500 focus:bg-white"
-              >
-                <option value={2}>2 Hours</option>
-                <option value={4}>4 Hours (Recommended)</option>
-                <option value={8}>8 Hours</option>
-                <option value={12}>12 Hours</option>
-                <option value={24}>24 Hours</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-700">Vehicle Overstay Alert Threshold</label>
-              <p className="text-[11px] text-slate-500">Hours before a guest vehicle inside the complex is flagged as overstaying.</p>
-              <select
-                value={formData.overstay_alert_threshold_hours}
-                onChange={(e) => setFormData({ ...formData, overstay_alert_threshold_hours: parseInt(e.target.value) || 3 })}
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-brand-500 focus:bg-white"
-              >
-                <option value={2}>2 Hours</option>
-                <option value={3}>3 Hours (Standard)</option>
-                <option value={4}>4 Hours</option>
-                <option value={6}>6 Hours</option>
-              </select>
-            </div>
-
-            <div className="md:col-span-2 pt-2 border-t border-slate-100 flex items-center justify-between">
-              <div>
-                <span className="font-bold text-slate-800 text-xs block">Auto-Flag Unregistered Vehicles</span>
-                <span className="text-[11px] text-slate-500">
-                  Automatically alert administration when a vehicle entering the gate is not in the resident registry.
-                </span>
-              </div>
-              <input
-                type="checkbox"
-                checked={formData.auto_flag_unregistered_vehicles}
-                onChange={(e) => setFormData({ ...formData, auto_flag_unregistered_vehicles: e.target.checked })}
-                className="w-4 h-4 rounded text-brand-600 focus:ring-brand-500 border-slate-300"
-              />
-            </div>
-          </div>
+          <ul className="list-disc pl-4 text-xs text-slate-600 space-y-2">
+            <li>Residents request passes through WhatsApp for 1 hour to 7 days.</li>
+            <li>Gate staff check the pass code, visitor CNIC and vehicle registration before admitting a visitor.</li>
+            <li>Vehicle overstays begin when the pass expires, or three hours after a manual entry.</li>
+          </ul>
         </div>
       )}
 

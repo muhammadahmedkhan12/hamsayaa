@@ -1,186 +1,122 @@
-from fastapi import APIRouter, HTTPException, Query, UploadFile, File, status
-from pydantic import BaseModel, Field
-from typing import Optional, List
-from datetime import datetime, timezone, timedelta
-import io
 import csv
-from app.db.supabase import db_service
+import io
+from datetime import datetime, timezone
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from postgrest.exceptions import APIError
+from pydantic import BaseModel, field_validator
+
+from app.api.v1.endpoints.auth import _get_current_admin
+from app.db.supabase import db_service, enrich_vehicle_log
+from app.services.visitor_access import normalize_plate
 
 router = APIRouter()
+MAX_IMPORT_BYTES = 256 * 1024
 
-DEFAULT_SOCIETY_ID = "a1b2c3d4-e5f6-7890-abcd-111111111111"
-OVERSTAY_THRESHOLD_HOURS = 3  # Standard society policy: 3 hours for guest vehicles
 
 class VehicleLogCreate(BaseModel):
-    vehicle_plate: str = Field(..., min_length=3, example="KHI-8921")
-    entry_time: Optional[str] = None
-    source: Optional[str] = Field("manual", example="manual")
-    society_id: Optional[str] = Field(DEFAULT_SOCIETY_ID)
+    vehicle_plate: str | None = None
+    visitor_pass_id: UUID | None = None
 
-class CameraDetectionEvent(BaseModel):
-    vehicle_plate: str = Field(..., min_length=3, example="LEB-4412")
-    camera_id: Optional[str] = Field("Gate-1-Entrance", example="Gate-1-Entrance")
-    society_id: Optional[str] = Field(DEFAULT_SOCIETY_ID)
+    @field_validator("vehicle_plate")
+    @classmethod
+    def validate_plate(cls, value):
+        return normalize_plate(value) if value is not None else None
 
-def _enrich_log(log: dict, reg_map: dict) -> dict:
-    """Calculates time inside complex and computes dynamic overstay flags."""
-    plate = log.get("vehicle_plate", "").strip().upper()
-    is_reg = log.get("is_registered", False) or (plate in reg_map)
-    resident_info = reg_map.get(plate)
 
-    entry_str = log.get("entry_time")
-    exit_str = log.get("exit_time")
-    
-    now = datetime.now(timezone.utc)
-    duration_mins = None
-    is_overstay = log.get("is_flagged_overstay", False)
+def require_database():
+    if not db_service.client:
+        raise HTTPException(503, "Database unavailable")
 
-    if entry_str:
-        try:
-            # Parse ISO timestamp
-            clean_ts = entry_str.replace("Z", "+00:00")
-            e_dt = datetime.fromisoformat(clean_ts)
-            if exit_str:
-                clean_exit = exit_str.replace("Z", "+00:00")
-                x_dt = datetime.fromisoformat(clean_exit)
-                duration_mins = int((x_dt - e_dt).total_seconds() / 60)
-            else:
-                duration_mins = int((now - e_dt).total_seconds() / 60)
-                # If guest vehicle is inside > OVERSTAY_THRESHOLD_HOURS, flag as overstay
-                if not is_reg and duration_mins > (OVERSTAY_THRESHOLD_HOURS * 60):
-                    is_overstay = True
-        except Exception:
-            pass
 
-    return {
-        **log,
-        "vehicle_plate": plate,
-        "is_registered": is_reg,
-        "is_flagged_overstay": is_overstay,
-        "duration_minutes": duration_mins,
-        "is_inside": exit_str is None,
-        "resident_name": resident_info.get("residents", {}).get("name") if resident_info else None,
-        "resident_unit": f"{resident_info.get('residents', {}).get('building', '')} {resident_info.get('residents', {}).get('unit_number', '')}".strip() if resident_info else None,
-    }
+def insert_log(values: dict) -> dict:
+    try:
+        rows = db_service.client.table("vehicle_logs").insert(values).execute().data
+    except APIError as exc:
+        if exc.code == "23514":
+            raise HTTPException(409, exc.message) from exc
+        raise
+    if not rows:
+        raise HTTPException(503, "Could not save visitor entry")
+    return enrich_vehicle_log(rows[0])
+
 
 @router.get("/logs")
-async def list_vehicle_logs(society_id: Optional[str] = Query(None)):
-    """
-    Returns all gate vehicle entry and exit logs, dynamically enriched
-    with resident registration status and overstay calculations.
-    """
-    target_id = society_id if isinstance(society_id, str) and society_id else DEFAULT_SOCIETY_ID
-    
-    # Fetch registered vehicles map
-    reg_list = db_service.get_registered_vehicles(target_id)
-    reg_map = {r.get("vehicle_plate", "").strip().upper(): r for r in reg_list}
+def list_vehicle_logs(admin: dict = Depends(_get_current_admin)):
+    require_database()
+    return {"logs": [enrich_vehicle_log(log) for log in db_service.get_vehicle_logs(admin["society_id"])]}
 
-    # Fetch logs
-    raw_logs = db_service.get_vehicle_logs(target_id)
-    enriched = [_enrich_log(l, reg_map) for l in raw_logs]
-    
-    return {"logs": enriched}
 
 @router.get("/overstays")
-async def list_overstays(society_id: Optional[str] = Query(None)):
-    """
-    Returns unregistered/visitor vehicles currently inside that exceed
-    the allowed stay duration threshold.
-    """
-    all_logs_res = await list_vehicle_logs(society_id=society_id)
-    logs = all_logs_res.get("logs", [])
-    overstays = [l for l in logs if l.get("is_inside") and l.get("is_flagged_overstay")]
-    return {"overstays": overstays}
+def list_overstays(admin: dict = Depends(_get_current_admin)):
+    require_database()
+    return {"overstays": db_service.get_visitor_overstays(admin["society_id"])}
+
 
 @router.post("/logs", status_code=status.HTTP_201_CREATED)
-async def create_manual_log(payload: VehicleLogCreate):
-    """
-    Manual gatekeeper/admin entry log.
-    Automatically checks if plate belongs to a registered resident.
-    """
-    target_id = payload.society_id or DEFAULT_SOCIETY_ID
-    log_data = {
-        "society_id": target_id,
-        "vehicle_plate": payload.vehicle_plate.strip().upper(),
-        "source": payload.source or "manual",
-        "entry_time": payload.entry_time or datetime.now(timezone.utc).isoformat()
-    }
-    created = db_service.create_vehicle_log(log_data)
-    if not created:
-        raise HTTPException(status_code=500, detail="Failed to log vehicle entry in database.")
-    
-    return {"status": "success", "log": created}
+def create_manual_log(payload: VehicleLogCreate, admin: dict = Depends(_get_current_admin)):
+    require_database()
+    values = {"society_id": admin["society_id"], "entry_time": datetime.now(timezone.utc).isoformat()}
+    if payload.visitor_pass_id:
+        values["visitor_pass_id"] = str(payload.visitor_pass_id)
+        # Replaced by the stored pass plate by the database trigger.
+        values["vehicle_plate"] = ""
+    elif payload.vehicle_plate:
+        values["vehicle_plate"] = payload.vehicle_plate
+    else:
+        raise HTTPException(422, "Enter the visitor vehicle registration")
+    return {"status": "success", "log": insert_log(values)}
 
-@router.post("/camera-event", status_code=status.HTTP_201_CREATED)
-async def camera_detection_event(payload: CameraDetectionEvent):
-    """
-    ANPR Camera Webhook / Simulator endpoint.
-    Ready to receive automated license plate recognition payloads from CCTV / camera hardware.
-    """
-    target_id = payload.society_id or DEFAULT_SOCIETY_ID
-    log_data = {
-        "society_id": target_id,
-        "vehicle_plate": payload.vehicle_plate.strip().upper(),
-        "source": "camera",
-        "entry_time": datetime.now(timezone.utc).isoformat()
-    }
-    created = db_service.create_vehicle_log(log_data)
-    if not created:
-        raise HTTPException(status_code=500, detail="Failed to log camera detection event.")
-
-    return {
-        "status": "success",
-        "message": f"ANPR Camera [{payload.camera_id}] logged vehicle {payload.vehicle_plate}",
-        "log": created
-    }
 
 @router.patch("/logs/{log_id}/exit")
-async def mark_vehicle_exit(log_id: str):
-    """
-    Record vehicle exit timestamp and clear active overstay flag.
-    """
-    updated = db_service.mark_vehicle_exit(log_id)
-    if not updated:
-        raise HTTPException(status_code=404, detail="Vehicle log record not found or already closed.")
-    return {"status": "success", "log": updated}
+def mark_vehicle_exit(log_id: UUID, admin: dict = Depends(_get_current_admin)):
+    require_database()
+    rows = db_service.client.table("vehicle_logs").update({
+        "exit_time": datetime.now(timezone.utc).isoformat()
+    }).eq("id", str(log_id)).eq("society_id", admin["society_id"]).is_("exit_time", "null").execute().data
+    if not rows:
+        raise HTTPException(404, "Open vehicle entry not found")
+    return {"status": "success", "log": enrich_vehicle_log(rows[0])}
+
 
 @router.post("/logs/bulk-import")
-async def bulk_import_vehicle_logs(file: UploadFile = File(...), society_id: Optional[str] = Query(None)):
-    """
-    Bulk import gate entry records from CSV / Excel export.
-    """
-    target_id = society_id if isinstance(society_id, str) and society_id else DEFAULT_SOCIETY_ID
-    content = await file.read()
-    records_processed = 0
-
+def bulk_import_vehicle_logs(file: UploadFile = File(...), admin: dict = Depends(_get_current_admin)):
+    require_database()
+    content = file.file.read(MAX_IMPORT_BYTES + 1)
+    if len(content) > MAX_IMPORT_BYTES:
+        raise HTTPException(413, "CSV must be 256 KB or smaller")
     try:
-        # Try decoding as CSV
-        text = content.decode("utf-8-sig", errors="ignore")
-        reader = csv.DictReader(io.StringIO(text))
-        for row in reader:
-            # Look for plate in common column names
-            plate = (
-                row.get("vehicle_plate") or 
-                row.get("Plate") or 
-                row.get("plate") or 
-                row.get("License Plate") or 
-                row.get("Number Plate") or ""
-            ).strip().upper()
+        reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")), strict=True)
+        plate_column = next(
+            (name for name in ("vehicle_plate", "Plate", "plate", "License Plate", "Number Plate") if name in (reader.fieldnames or [])),
+            None,
+        )
+        if plate_column is None:
+            raise HTTPException(400, "CSV must include a vehicle_plate column")
+        records = list(reader)
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise HTTPException(400, "Upload a UTF-8 CSV file") from exc
 
-            if plate:
-                entry_time = row.get("entry_time") or row.get("Entry Time") or datetime.now(timezone.utc).isoformat()
-                db_service.create_vehicle_log({
-                    "society_id": target_id,
-                    "vehicle_plate": plate,
-                    "entry_time": entry_time,
-                    "source": "excel_import"
-                })
-                records_processed += 1
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse import file: {str(e)}")
-
-    return {
-        "status": "success",
-        "filename": file.filename,
-        "records_processed": records_processed
-    }
+    processed = 0
+    skipped = []
+    for row_number, row in enumerate(records, start=2):
+        try:
+            plate = normalize_plate(row.get(plate_column) or "")
+            timestamp = row.get("entry_time") or row.get("Entry Time")
+            entry = datetime.fromisoformat(timestamp) if timestamp else datetime.now(timezone.utc)
+            if entry.tzinfo is None:
+                raise ValueError("Entry time must include a timezone")
+            insert_log({
+                "society_id": admin["society_id"], "vehicle_plate": plate,
+                "source": "excel_import", "entry_time": entry.isoformat(),
+            })
+        except ValueError as exc:
+            skipped.append({"row": row_number, "reason": str(exc)})
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            skipped.append({"row": row_number, "reason": exc.detail})
+        else:
+            processed += 1
+    return {"status": "success", "records_processed": processed, "skipped": skipped}

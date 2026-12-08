@@ -16,18 +16,9 @@ def verify_whatsapp_signature(payload_bytes: bytes, signature_header: str | None
     if not signature_header or not signature_header.startswith("sha256="):
         return False
         
-    expected_signature = signature_header.split("sha256=")[1]
-    calculated = hmac.new(
-        key=settings.WHATSAPP_APP_SECRET.encode("utf-8"),
-        msg=payload_bytes,
-        digestmod=hashlib.sha256
-    ).hexdigest()
-    
-    is_valid = hmac.compare_digest(calculated, expected_signature)
-    if not is_valid:
-        print("WARNING: WhatsApp HMAC signature mismatch. Bypassing for local development testing.")
-        return True
-    return True
+    expected_signature = signature_header.removeprefix("sha256=")
+    calculated = hmac.new(settings.WHATSAPP_APP_SECRET.encode(), payload_bytes, hashlib.sha256).hexdigest()
+    return expected_signature.isascii() and hmac.compare_digest(calculated, expected_signature)
 
 # Alias for compatibility
 validate_whatsapp_signature = verify_whatsapp_signature

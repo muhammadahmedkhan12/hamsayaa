@@ -1,4 +1,7 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from app.api.v1.endpoints.auth import _get_current_admin
 from pydantic import BaseModel, Field
 from typing import Optional
 from app.db.supabase import db_service
@@ -34,6 +37,18 @@ async def list_amenities(society_id: Optional[str] = Query(None)):
     target_id = society_id if isinstance(society_id, str) and society_id else DEFAULT_SOCIETY_ID
     amenities = db_service.get_amenities(target_id)
     return {"amenities": amenities}
+
+@router.get("/reservations")
+def upcoming_reservations(admin: dict = Depends(_get_current_admin)):
+    if not db_service.client:
+        raise HTTPException(503, "Database unavailable")
+    rows = db_service.client.table("amenity_bookings").select(
+        "id,start_time,end_time,party_size,status,amenities(name),residents(name,unit_number,building)"
+    ).eq("society_id", admin["society_id"]).in_("status", ["pending", "confirmed"]).gte(
+        "end_time", datetime.now(timezone.utc).isoformat()
+    ).order("start_time").limit(50).execute().data
+    return {"reservations": rows or []}
+
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 @router.post("/", status_code=status.HTTP_201_CREATED)

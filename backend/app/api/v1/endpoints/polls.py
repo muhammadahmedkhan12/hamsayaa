@@ -2,12 +2,13 @@ import logging
 import json
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.db.supabase import db_service
 from app.services.whatsapp import whatsapp_service
 from app.api.v1.endpoints.whatsapp import redis_client
+from app.api.v1.endpoints.auth import _get_current_admin
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -263,10 +264,13 @@ async def delete_existing_poll(poll_id: str):
 
 
 @router.post("/{poll_id}/vote")
-async def cast_poll_vote(poll_id: str, payload: VoteCast):
+async def cast_poll_vote(poll_id: str, payload: VoteCast, admin: dict = Depends(_get_current_admin)):
     """
     Cast/simulate a vote for a resident on a specific poll.
     """
+    poll = db_service.get_poll_by_id(poll_id)
+    if not poll or poll.get("society_id") != admin["society_id"]:
+        raise HTTPException(status_code=404, detail="Poll not found")
     result = db_service.cast_vote(
         poll_id=poll_id,
         resident_id=payload.resident_id,
@@ -274,6 +278,10 @@ async def cast_poll_vote(poll_id: str, payload: VoteCast):
     )
     if not result or result.get("status") == "error":
         raise HTTPException(status_code=500, detail="Failed to cast vote")
+    if result.get("status") == "not_found":
+        raise HTTPException(status_code=404, detail="Resident or poll not found")
+    if result.get("status") == "invalid_option":
+        raise HTTPException(status_code=422, detail="Select an option from the poll")
     if result.get("status") == "expired":
         raise HTTPException(status_code=400, detail="Voting for this poll has ended. No further votes can be accepted.")
     if result.get("status") == "already_voted":

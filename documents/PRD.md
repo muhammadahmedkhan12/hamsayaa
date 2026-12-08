@@ -29,7 +29,7 @@
 | **Resident** | Owner or tenant residing in a unit | WhatsApp only |
 | **Admin** | Day-to-day operational staff (office manager, building supervisor) | Web dashboard |
 
-> **Security & Gatekeeper Policy:** Security guards and gate staff have **no login credentials, system access, or WhatsApp bot interaction**. Gate staff records exist purely in the Employee Directory (see Section 3.2, item 6). Vehicle entries and visitor passes are managed via manual Admin entry, Excel batch imports, or automated camera inputs (Phase 2).
+> **Security & Gatekeeper Policy:** Gate operations require an authorized dashboard account. Residents request expiring passes over WhatsApp. Authorized desk staff verify the pass and record visitor vehicle arrivals and departures.
 
 ---
 
@@ -52,8 +52,8 @@
 3. **Visitor & Vehicle Entry Passes (Token-Optimized)**
    * Resident pre-approves a guest by providing visitor name, CNIC, vehicle plate number, and entry timeframe to the WhatsApp bot.
    * System generates an expiring pass formatted as a compact PDF or image (pre-compiled HTML/Canvas layouts to minimize LLM token overhead).
-   * **Delivery:** The generated pass PDF/image is delivered directly to the **resident only** via WhatsApp (resident forwards it to guest).
-   * **Gate-side verification — confirmed:** the visitor presents the pass (the PDF/image forwarded to them by the resident) at the gate, and it is checked **visually** — no scanning, no system lookup, since gatekeepers have no system access. The pass includes a human-readable `pass_code` printed on it, but there is no gate-facing scanner or lookup interface.
+   * **Delivery:** WhatsApp sends the six-digit code and expiry to the resident, who shares the code with their visitor.
+   * **Gate verification:** Staff enter the code in the dashboard and compare the visitor's ID and vehicle registration before admission.
    * **Data handling:** Visitor **CNIC** is collected and stored as part of every pass. CNIC data is **automatically purged after 30 days**.
 
 4. **Complaint Registration & Management**
@@ -82,11 +82,11 @@
    * Admins can upload resident rosters and registered vehicle databases in bulk via Excel/CSV files, or add entries manually through dashboard forms.
 
 3. **Vehicle Entry Logging & Overstay Tracking**
-   * Admins log daily vehicle entries and exits manually, via Excel import, or (Phase 2) automated entrance camera captures.
+   * Staff log visitor vehicle entries through pass verification, manual entry or visitor register CSV import, and mark exits at departure.
    * **Confirmed scope of the overstay check:** it applies **only to unregistered vehicles** — i.e. vehicles not in `registered_vehicles`, which are assumed to be visitors who entered through a registered entry pass. **Registered resident vehicles are never subject to an overstay alert** and are excluded from this check entirely, since residents' own vehicles are expected to stay indefinitely.
-   * If an unregistered vehicle is still on the premises (per camera/log data) after its associated visitor pass's validity window has ended, an **immediate** overstay alert triggers on the real-time Admin dashboard. There is **no grace period** — the alert fires as soon as the pass expires and the vehicle has not exited.
-   * The overstay mechanism is a per-society-configurable feature, but the default grace is **0 minutes** (immediate flagging).
-   * **Vehicle logging source for Phase 1:** Manual entry and Excel import only. Camera/ANPR deferred to Phase 2.
+   * If a visitor vehicle remains inside after its pass or permitted stay expires, an **immediate** overstay alert triggers on the real-time Admin dashboard. There is **no grace period** — the alert fires as soon as the pass expires and the vehicle has not exited.
+   * Manual and imported entries receive a three-hour permitted stay.
+   * **Visitor vehicle logging sources:** Pass verification, manual entry and register CSV import.
 
 4. **Real-Time Operational Dashboard**
    * Live dashboard displaying open tickets, flagged messages, overdue bills, overstay alerts, and active visitor passes.
@@ -109,8 +109,8 @@
 
 ## 4. Scope & Roadmap
 
-* **Phase 1 (MVP Pilot):** WhatsApp cumulative bill queries, Gemini API context filtering, manual Admin block control, Excel bulk import for residents & registered vehicles, token-optimized visitor pass PDF/image generator, manual/Excel vehicle logging with immediate overstay alerts, single real-time dashboard, employee & asset directories (basic CRUD, no predictive alerts yet), amenity information lookup (no booking).
-* **Phase 2:** Automated camera feed ingestion for vehicle entry/exit, Gemini voice-note transcription, amenity reservation conflict engine, predictive asset maintenance alerts, multi-language support (Urdu/Roman Urdu).
+* **Phase 1 (MVP Pilot):** WhatsApp cumulative bill queries, Gemini API context filtering, manual Admin block control, Excel bulk import for residents & registered vehicles, six-digit WhatsApp visitor passes, visitor-only vehicle logging with immediate overstay alerts, single real-time dashboard, employee & asset directories (basic CRUD, no predictive alerts yet), amenity information lookup (no booking).
+* **Phase 2:** Gemini voice-note transcription, amenity reservation conflict engine, predictive asset maintenance alerts, multi-language support (Urdu/Roman Urdu).
 * **Phase 3:** Scaling multi-tenant infrastructure and advanced reporting.
 
 ---
@@ -133,7 +133,6 @@ Do not implement or reintroduce the following features:
 
 > All major product decisions are now resolved. The following item remains tracked for operational confirmation:
 
-1. **Vehicle logging source for Phase 2 camera integration:** Confirm whether the pilot society (or target societies) have entrance cameras available before scheduling Phase 2 ANPR/camera work. Phase 1 relies entirely on manual entry and Excel import.
 
 ---
 
@@ -141,7 +140,7 @@ Do not implement or reintroduce the following features:
 
 1. **AI Model Engine:** Standardized on Gemini API (`gemini-1.5-flash`) for low latency and token efficiency. Native audio input for voice-note transcription is confirmed supported for Phase 2.
 2. **Pass Layout:** Pre-compiled HTML/Canvas rendered to PDF/Image, sent directly to resident via WhatsApp. `pass_code` is printed on the pass for human visual verification only.
-3. **Vehicle Registration Strategy:** Manual registration and Excel batch import for both resident vehicles and daily entry logs at launch; camera/ANPR deferred to Phase 2.
+3. **Vehicle Registration Strategy:** Retain the resident vehicle registry for plate matching. Log only visitor vehicles.
 4. **Poll Summary Distribution:** Static Excel/PDF report auto-compiled and emailed upon poll expiration. One shared file is distributed to all residents via WhatsApp with personalized message text.
 5. **Financial Ledger Integrity:** Society `expenses` are append-only for amount/vendor/date fields once recorded; status transitions only. Resident `invoices` are editable by the Admin.
 6. **Visitor CNIC Retention:** Automatically purged after 30 days.

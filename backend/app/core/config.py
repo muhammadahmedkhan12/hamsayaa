@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = "hamsayaa-jwt-secret-change-in-production-2026"
     
     # Meta WhatsApp API Secrets
+    WHATSAPP_GRAPH_VERSION: str = "v23.0"
+    WHATSAPP_GATE_PASS_FLOW_ID: str = ""
     WHATSAPP_APP_ID: str = ""
     WHATSAPP_APP_SECRET: str = ""
     WHATSAPP_ACCESS_TOKEN: str = ""

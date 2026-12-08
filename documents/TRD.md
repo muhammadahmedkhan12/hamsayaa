@@ -34,7 +34,7 @@
 * **Auth (dashboard users):** Supabase Auth, single role (`admin`).
 * **AI Model Engine:** Gemini API (`gemini-1.5-flash`) for context filtering, entity extraction, and message handling. Native audio input confirmed for Phase 2 voice-note transcription.
 * **Messaging Gateway:** Meta WhatsApp Cloud API.
-* **Storage Bucket:** AWS S3 / Supabase Storage (for receipt images, generated pass PDFs, expense records).
+* **Storage Bucket:** AWS S3 / Supabase Storage (for receipt images and expense records).
 
 ---
 
@@ -149,12 +149,11 @@ CREATE TABLE visitor_passes (
     pass_code VARCHAR(10) NOT NULL,
     valid_from TIMESTAMP WITH TIME ZONE NOT NULL,
     valid_until TIMESTAMP WITH TIME ZONE NOT NULL,
-    pass_media_url TEXT,
+    revoked_at TIMESTAMPTZ,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 -- NOTE: `visitor_cnic` is automatically purged after 30 days via a scheduled background job.
--- `pass_code` is printed on the pass image for human visual verification only; there is no
--- gate-facing scanner or lookup interface.
+-- The gate desk verifies the pass code and validity through the authenticated API.
 
 -- Daily Vehicle Entry/Exit Logs
 CREATE TABLE vehicle_logs (
@@ -163,10 +162,9 @@ CREATE TABLE vehicle_logs (
     vehicle_plate VARCHAR(20) NOT NULL,
     entry_time TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     exit_time TIMESTAMP WITH TIME ZONE,
-    source VARCHAR(20) CHECK (source IN ('manual', 'excel_import', 'camera')) DEFAULT 'manual',
-    is_registered BOOLEAN DEFAULT FALSE,
-    is_flagged_overstay BOOLEAN DEFAULT FALSE,
-    resolved_by UUID REFERENCES users(id)
+    source VARCHAR(20) CHECK (source IN ('manual', 'excel_import', 'visitor_pass', 'legacy')) DEFAULT 'manual',
+    visitor_pass_id UUID REFERENCES visitor_passes(id) ON DELETE SET NULL,
+    stay_until TIMESTAMPTZ
 );
 
 -- Society Polls & Voting
@@ -277,20 +275,15 @@ CREATE TABLE amenity_bookings (
 
 ### 3.2 Pass Generation & Direct Delivery Pipeline
 
-1. Resident requests guest entry pass via WhatsApp.
-2. Webhook validates resident active status (`is_blocked == false`).
-3. Payload with Visitor Name, Visitor CNIC, Vehicle Plate, and Expiry Window is passed to HTML/Puppeteer renderer.
-4. Server generates compact pass PDF/image file (including human-readable `pass_code`), uploads to Storage Bucket, and retrieves `pass_media_url`.
-5. Webhook sends WhatsApp media message containing the PDF/image link directly to the resident's WhatsApp number only.
-6. **Gate verification:** Visitor shows the pass (on phone or printout) to the gatekeeper. The gatekeeper visually inspects the `pass_code`, visitor name, vehicle plate, and validity window. No scanning, no system lookup, no device access.
+1. A verified resident requests a guest pass on WhatsApp and confirms the visitor name, CNIC, plate or walk-in, and duration.
+2. The server saves a six-digit code and sends the resident the expiry time. The resident shares the code with the guest.
+3. Authorized desk staff verify the code against the current validity window and match the visitor's ID and registration. A vehicle entry is recorded when staff confirm admission.
 
-### 3.3 Overstay Detection & Vehicle Import Engine
+### 3.3 Visitor Vehicle Register
 
-1. **Bulk Vehicle Roster Import:** Admin uploads Excel (.xlsx/.csv) containing registered resident plates or daily entrance logs. Backend parses rows, runs deduplication, and batch-inserts into `registered_vehicles` or `vehicle_logs`.
-2. **Overstay Check Job:** Celery background worker runs periodically checking `vehicle_logs` where `exit_time IS NULL`:
-   - Checks if `vehicle_plate` exists in `registered_vehicles`. If found, mark `is_registered = true` and **stop** — registered vehicles are excluded from the overstay check entirely.
-   - If unregistered, check `visitor_passes` for matching `vehicle_plate` where current time is within `valid_from` and `valid_until`.
-   - If no valid pass exists (i.e., `valid_until` has passed): set `is_flagged_overstay = true` immediately (0-minute grace) and push alert to Admin Dashboard socket.
+1. The database excludes resident vehicle plates when recording arrivals. Staff can also enter a visitor plate manually or upload a visitor register CSV.
+2. The permitted stay ends at pass expiry for linked entries, or three hours after manual or imported entry. The dashboard derives overstays from open entries past that deadline.
+3. Staff record the departure to close the vehicle entry.
 
 ### 3.4 Manual Account Blocking Enforcement
 
@@ -324,7 +317,7 @@ CREATE TABLE amenity_bookings (
 ### 4.2 Dashboard REST APIs
 - `POST /api/v1/auth/login` — Admin authentication.
 - `POST /api/v1/residents/bulk-import` — Upload Excel/CSV for resident & vehicle registration.
-- `POST /api/v1/vehicles/logs/bulk-import` — Upload Excel file for daily gate entrance logs.
+- `POST /api/v1/vehicles/logs/bulk-import` — Upload a CSV of visitor vehicle arrivals.
 - `PATCH /api/v1/residents/:id/toggle-block` — Manually block/unblock resident WhatsApp access.
 - `POST /api/v1/invoices/generate` — Create cumulative invoices for billing cycle.
 - `PATCH /api/v1/invoices/:id` — Edit resident invoice (amounts, due date, line items).
@@ -358,7 +351,6 @@ CREATE TABLE amenity_bookings (
 - Build `society_bills` module for Hamsayaa's monthly society-level billing.
 
 **Phase 2 — Post-Pilot Expansion**
-- Camera/ANPR entrance feed webhook integration.
 - Gemini voice-note transcription parsing (native audio input confirmed).
 - Amenity booking conflict engine.
 - Predictive asset maintenance alerts (AMC/service due-date nudges).
