@@ -6,10 +6,10 @@ from app.services.gemini import gemini_engine
 from app.services.whatsapp import whatsapp_service
 from app.services.amenity_booking import amenities_menu, amenity_selection, resident_reservations
 from app.services.complaint_booking import complaint_booking
-from app.services.resident_actions import complaint_action, dues_status, gate_menu, poll_action, resident_menu
+from app.services.gate_chat import gate_menu, gate_selection
+from app.services.resident_actions import complaint_action, dues_status, poll_action, resident_menu
 from app.services.whatsapp_choices import read_selection
 import asyncio
-import json
 import logging
 from time import monotonic
 
@@ -48,22 +48,15 @@ async def verify_webhook(
     raise HTTPException(status_code=400, detail="Missing verification parameters")
 
 
-def handle_resident_interaction(resident, value, is_form):
-    fields = None
-    if is_form:
-        try:
-            fields = json.loads(value)
-        except (ValueError, TypeError):
-            return {"reply_text": "This form response was unreadable. Please open the form again."}
-        value = fields.get("flow_token") if isinstance(fields, dict) else None
+def handle_resident_interaction(resident, value):
     selection = read_selection(resident["id"], value) if isinstance(value, str) else None
-    if not selection or (selection[0] == "gate_form") != is_form:
+    if not selection:
         return {**resident_menu(resident), "reply_text": "This selection expired. Reply with your request to continue."}
     action, args = selection
     if action == "gate_menu":
         return gate_menu(resident)
-    if action in {"gate_form", "gate_confirm", "gate_cancel"}:
-        return gemini_engine.handle_gate_interaction(resident, action, args, fields)
+    if action in {"gate_start", "gate_arrival", "gate_duration", "gate_confirm", "gate_cancel"}:
+        return gate_selection(gemini_engine.redis, resident, action, args)
     if not db_service.client:
         return {"reply_text": "This service is temporarily unavailable. Please try again."}
     if action in {"availability", "other_time", "technician", "technicians"}:
@@ -124,10 +117,10 @@ async def process_inbound_message(
             print(f"--> DOWNLOADING {msg_type.upper()} MEDIA {media_id}...")
             media_bytes = await whatsapp_service.download_media(media_id)
 
-        if msg_type in {"interactive", "flow_reply"}:
+        if msg_type == "interactive":
             try:
                 ai_response = await asyncio.to_thread(
-                    handle_resident_interaction, resident, message_text, msg_type == "flow_reply"
+                    handle_resident_interaction, resident, message_text
                 )
             except Exception:
                 logger.exception("Could not complete WhatsApp selection")
@@ -264,9 +257,6 @@ async def handle_whatsapp_event(request: Request, background_tasks: BackgroundTa
             kind = interactive.get("type")
             if kind in {"list_reply", "button_reply"}:
                 message_text = interactive.get(kind, {}).get("id", "")
-            elif kind == "nfm_reply":
-                msg_type = "flow_reply"
-                message_text = interactive.get(kind, {}).get("response_json", "")
         elif msg_type == "image":
             image_obj = msg.get("image", {})
             media_id = image_obj.get("id")

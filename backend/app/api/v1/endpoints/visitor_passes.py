@@ -85,7 +85,7 @@ def verify_visitor_pass(payload: VisitorPassVerify, admin: dict = Depends(_get_c
     if not datetime.fromisoformat(row["valid_from"]) <= now < datetime.fromisoformat(row["valid_until"]):
         return {"status": "expired", "valid": False, "message": "This pass is outside its validity window."}
     return {
-        "status": "valid", "valid": True, "message": "Pass valid. Match the visitor's CNIC and vehicle plate before admitting them.",
+        "status": "valid", "valid": True, "message": "Pass valid. Check the visitor's physical ID and match the available CNIC details and vehicle plate.",
         "pass_details": {**pass_display(row), "visitor_cnic": row["visitor_cnic"]},
     }
 

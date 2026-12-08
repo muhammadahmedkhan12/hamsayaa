@@ -1,13 +1,14 @@
 from datetime import datetime, timedelta, timezone
-from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import AsyncMock, Mock, patch
+from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.db.supabase import db_service
 from app.main import app
-from app.services.gemini import GeminiEngine
+from app.services.gate_chat import gate_selection, gate_text
+from app.services.whatsapp_choices import read_selection
 from app.services.visitor_access import VisitorDetails, issue_pass
 
 
@@ -49,36 +50,80 @@ class VisitorGateTests(TestCase):
         self.assertEqual(client.post("/api/v1/vehicles/camera-event", json={"vehicle_plate": "XYZ-678"}).status_code, 404)
 
 
-class WhatsAppVisitorPassTests(IsolatedAsyncioTestCase):
-    async def test_confirmation_uses_saved_details_and_claims_draft_once(self):
-        engine = GeminiEngine()
-        engine.redis = Mock()
-        state = {}
-        engine.redis.get.side_effect = state.get
-        engine.redis.set.side_effect = lambda key, value, **_: state.__setitem__(key, value)
-        engine.redis.eval.side_effect = lambda script, keys, args: (
-            bool(state.pop(keys[0])) if state.get(keys[0]) == args[0] else 0
-        )
-        engine._generate = AsyncMock(side_effect=[
-            {"action": "prepare_visitor_pass", **DETAILS},
-            {"action": "issue_visitor_pass", "validity_hours": 1},
-            {"action": "issue_visitor_pass"},
-        ])
-        resident = {"id": "resident", "society_id": "society", "name": "Host"}
-        expiry = datetime.now(timezone.utc) + timedelta(days=2)
-        with (
-            patch.object(db_service, "client", None),
-            patch("app.services.gemini.issue_pass", return_value={
-                "pass_code": "004821", "valid_until": expiry.isoformat(),
-            }) as issue,
-        ):
-            draft = await engine.process_resident_message(resident, "Test Guest, XYZ-678, 1234512345671, 2 days")
-            self.assertEqual(draft["intent"], "visitor_pass_draft")
-            self.assertNotIn(DETAILS["visitor_cnic"], draft["reply_text"])
-            issue.assert_not_called()
-            confirmed = await engine.process_resident_message(resident, "Yes")
-            self.assertEqual(confirmed["pass_code"], "004821")
-            self.assertEqual(issue.call_args.args[1].validity_hours, 48)
-            repeated = await engine.process_resident_message(resident, "Yes")
-            self.assertNotIn("pass_code", repeated)
+class WhatsAppVisitorPassTests(TestCase):
+    resident = {"id": "resident", "society_id": "society"}
+
+    def setUp(self):
+        self.redis = Mock()
+        self.state = {}
+        self.redis.get.side_effect = self.state.get
+
+        def set_new(key, value, **kwargs):
+            if key in self.state:
+                return False
+            self.state[key] = value
+            return True
+
+        def update(script, keys, args):
+            key = keys[0]
+            if self.state.get(key) != args[0]:
+                return 0
+            if args[1]:
+                self.state[key] = args[1]
+            else:
+                del self.state[key]
+            return 1
+
+        self.redis.set.side_effect = set_new
+        self.redis.eval.side_effect = update
+
+    def text(self, content):
+        return gate_text(self.redis, self.resident, content)
+
+    def option(self, result, title):
+        interactive = result["interactive"]
+        payload = interactive["action"]
+        options = ([button["reply"] for button in payload["buttons"]] if interactive["type"] == "button"
+                   else payload["sections"][0]["rows"])
+        return next(option["id"] for option in options if option["title"] == title)
+
+    def tap(self, token):
+        action, args = read_selection(self.resident["id"], token)
+        return gate_selection(self.redis, self.resident, action, args)
+
+    def test_vehicle_path_rejects_full_cnic_and_confirms_once(self):
+        self.text("Request a pass")
+        self.text("Test Guest")
+        retry = self.text("12345-1234567-1")
+        self.assertIn("only the last 4", retry["reply_text"])
+        self.assertNotIn("12345", str(self.state))
+        arrival = self.text("5671")
+        plate_prompt = self.tap(self.option(arrival, "By vehicle"))
+        self.assertIn("vehicle registration", plate_prompt["reply_text"])
+        periods = self.text("xyz-678")
+        review = self.tap(self.option(periods, "2 days"))
+        self.assertIn("5671", review["reply_text"])
+        self.assertIn("XYZ-678", review["reply_text"])
+        confirm = self.option(review, "Confirm pass")
+        with patch("app.services.gate_chat.issue_pass", return_value={
+            "pass_code": "004821", "valid_until": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        }) as issue:
+            self.assertEqual(self.tap(confirm)["pass_code"], "004821")
+            self.assertIn("expired", self.tap(confirm)["reply_text"])
             issue.assert_called_once()
+            details = issue.call_args.args[1]
+            self.assertEqual(details.visitor_cnic, "Ending 5671")
+            self.assertEqual(details.validity_hours, 48)
+            self.assertEqual(details.vehicle_plate, "XYZ-678")
+
+    def test_walk_in_text_fallback_cancels_and_rejects_stale_tap(self):
+        self.text("Request a pass")
+        self.text("Walk In Guest")
+        arrival = self.text("9876")
+        stale = self.option(arrival, "Walk-in")
+        self.text("Walk-in")
+        review = self.text("4 hours")
+        self.assertIn("Walk-in", review["reply_text"])
+        self.assertIn("cancelled", self.text("Cancel")["reply_text"])
+        self.text("Request a pass")
+        self.assertIn("expired", self.tap(stale)["reply_text"])

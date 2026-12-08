@@ -37,7 +37,7 @@ class WhatsAppInteractionsTests(TestCase):
         self.assertEqual(read_selection("resident", rows[0]["id"]), ("technician", ["draft", "staff-0"]))
         self.assertEqual(read_selection("resident", rows[-1]["id"]), ("technicians", ["draft", "1"]))
 
-    def test_signed_webhook_dispatches_tap_and_flow_without_gemini(self):
+    def test_signed_webhook_dispatches_list_and_button_without_gemini(self):
         resident = {"id": "resident", "society_id": "society", "name": "Resident"}
         secret = "test-secret"
         with (
@@ -45,15 +45,14 @@ class WhatsAppInteractionsTests(TestCase):
             patch.object(whatsapp.db_service, "client", Mock()),
             patch.object(whatsapp.db_service, "get_resident_by_phone", return_value=resident),
             patch.object(whatsapp.complaint_booking, "handle_tap", return_value={"reply_text": "Picked"}) as tap,
-            patch.object(whatsapp.gemini_engine, "handle_gate_interaction", return_value={"reply_text": "Review"}) as gate,
+            patch.object(whatsapp, "gate_selection", return_value={"reply_text": "Review"}) as gate,
             patch.object(whatsapp.gemini_engine, "process_resident_message", new_callable=AsyncMock) as gemini,
             patch.object(whatsapp.whatsapp_service, "send_text_message", new_callable=AsyncMock,
                          return_value={"status": "simulated"}),
         ):
-            fields = {"flow_token": selection_id("resident", "gate_form"), "visitor_name": "Guest"}
             for index, (kind, value) in enumerate([
                 ("list_reply", {"id": selection_id("resident", "technician", "draft", "staff")}),
-                ("nfm_reply", {"response_json": json.dumps(fields)}),
+                ("button_reply", {"id": selection_id("resident", "gate_start")}),
             ]):
                 message = {"id": f"test-tap-{id(self)}-{index}", "from": "923001112233", "type": "interactive",
                            "interactive": {"type": kind, kind: value}}
@@ -65,5 +64,5 @@ class WhatsAppInteractionsTests(TestCase):
                 response = client.post(url, content=body, headers={"X-Hub-Signature-256": f"sha256={signature}"})
                 self.assertEqual(response.json()["status"], "accepted")
             tap.assert_called_once_with(resident, "technician", ["draft", "staff"])
-            gate.assert_called_once_with(resident, "gate_form", [], fields)
+            gate.assert_called_once_with(whatsapp.gemini_engine.redis, resident, "gate_start", [])
             gemini.assert_not_called()

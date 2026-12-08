@@ -306,7 +306,7 @@ Every inbound resident WhatsApp text message follows a **Pure LLM-First pipeline
 1. **Super Admin Quick-Access Card (`frontend/src/pages/Login.jsx`):**
    - For developer testing and admin onboarding, the login screen displays a dedicated credentials helper card with a 1-click **"Auto Fill Credentials"** button populating `admin@hamsayaa.com` / `admin123`.
 2. **Vehicles & Gate Logs Polish (`frontend/src/pages/Vehicles.jsx`):**
-   - Residents request a pass on WhatsApp and confirm the visitor's name, CNIC, vehicle registration (or walk-in), and validity from 1 hour to 7 days.
+   - Residents request a pass on WhatsApp and confirm the visitor's name, last four CNIC digits, vehicle registration (or walk-in), and validity from 1 hour to 7 days.
    - The server saves a six-digit code and sends the resident the expiry in Pakistan time. Desk staff verify the code, match the visitor's ID and registration, and confirm vehicle entry.
    - Only visitor vehicles are logged. The resident vehicle registry is used to reject resident plates. Manual entries and visitor register CSV imports remain available.
    - Migration `007_visitor_gate_access.sql` removes prior resident entry rows and obsolete log fields. It preserves historical visitor entries and supports unexpired legacy passes.
@@ -725,7 +725,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/whatsapp/simulate-message `
 
 ### WhatsApp interactive services
 
-Residents can ask for the service menu. Buttons, lists and the visitor pass Flow are validated against resident-bound expiring IDs. Taps execute the selected action without another Gemini call. Complaint availability means the resident's preferred visit window, while technicians are chosen from the society's directory.
+Residents can ask for the service menu. Buttons and lists are validated against resident-bound expiring IDs. Taps execute the selected action without another Gemini call. Complaint availability means the resident's preferred visit window, while technicians are chosen from the society's directory.
 
 Deploy migration `008_whatsapp_amenity_reservations.sql` after `007_visitor_gate_access.sql`. See [WhatsApp interactive setup](backend/whatsapp_flows/README.md) for the Flow asset, environment settings and facility configuration.
 

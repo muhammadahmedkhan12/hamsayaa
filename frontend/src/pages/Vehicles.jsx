@@ -940,7 +940,11 @@ export default function Vehicles() {
                       {verifyResult.pass_details && (
                         <div className="mt-3 space-y-1 text-sm">
                           <p><strong>Visitor:</strong> {verifyResult.pass_details.visitor_name}</p>
-                          {verifyResult.pass_details.visitor_cnic && <p><strong>CNIC:</strong> {verifyResult.pass_details.visitor_cnic}</p>}
+                          {verifyResult.pass_details.visitor_cnic && (
+                            <p><strong>CNIC:</strong> {verifyResult.pass_details.visitor_cnic.startsWith('Ending ')
+                              ? `Last four digits ${verifyResult.pass_details.visitor_cnic.slice(-4)}`
+                              : verifyResult.pass_details.visitor_cnic}</p>
+                          )}
                           {verifyResult.pass_details.vehicle_plate && <p><strong>Vehicle:</strong> {verifyResult.pass_details.vehicle_plate}</p>}
                           {verifyResult.pass_details.resident_name && <p><strong>Host:</strong> {verifyResult.pass_details.resident_name} ({verifyResult.pass_details.resident_unit})</p>}
                           <p><strong>Valid:</strong> {formatDateTime(verifyResult.pass_details.valid_from)} to {formatDateTime(verifyResult.pass_details.valid_until)}</p>

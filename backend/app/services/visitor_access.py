@@ -16,9 +16,9 @@ def normalize_plate(value: str) -> str:
     return plate
 
 
-class VisitorDetails(BaseModel):
+class ChatVisitorDetails(BaseModel):
     visitor_name: str = Field(min_length=2, max_length=100)
-    visitor_cnic: str
+    visitor_cnic: str = Field(pattern=r"^Ending [0-9]{4}$")
     vehicle_plate: str | None
     validity_hours: int = Field(ge=1, le=168)
 
@@ -26,6 +26,15 @@ class VisitorDetails(BaseModel):
     @classmethod
     def strip_name(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("vehicle_plate")
+    @classmethod
+    def validate_plate(cls, value):
+        return normalize_plate(value) if value is not None else None
+
+
+class VisitorDetails(ChatVisitorDetails):
+    visitor_cnic: str
 
     @field_validator("visitor_cnic")
     @classmethod
@@ -35,13 +44,8 @@ class VisitorDetails(BaseModel):
             raise ValueError("Enter the visitor's 13-digit CNIC")
         return f"{digits[:5]}-{digits[5:12]}-{digits[12:]}"
 
-    @field_validator("vehicle_plate")
-    @classmethod
-    def validate_plate(cls, value):
-        return normalize_plate(value) if value is not None else None
 
-
-def issue_pass(resident: dict, details: VisitorDetails) -> dict:
+def issue_pass(resident: dict, details: ChatVisitorDetails) -> dict:
     if not db_service.client:
         raise RuntimeError("Database unavailable")
 

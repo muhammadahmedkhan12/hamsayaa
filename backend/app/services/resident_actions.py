@@ -2,29 +2,8 @@
 import hashlib
 from datetime import datetime, timezone
 
-from app.core.config import settings
 from app.db.supabase import db_service
 from app.services.whatsapp_choices import choices, selection_id
-
-GATE_TEXT = "Send your visitor's full name, 13-digit CNIC, vehicle registration (or walk-in), and validity from 1 hour to 7 days."
-
-
-def gate_menu(resident):
-    if not settings.WHATSAPP_GATE_PASS_FLOW_ID:
-        return {"reply_text": GATE_TEXT}
-    return {
-        "reply_text": GATE_TEXT,
-        "interactive": {
-            "type": "flow", "body": {"text": "Enter your visitor's details to request a gate pass."},
-            "action": {"name": "flow", "parameters": {
-                "flow_message_version": "3", "flow_id": settings.WHATSAPP_GATE_PASS_FLOW_ID,
-                "flow_token": selection_id(resident["id"], "gate_form"),
-                "flow_cta": "Visitor details", "flow_action": "navigate",
-                "flow_action_payload": {"screen": "VISITOR_DETAILS"},
-            }},
-        },
-    }
-
 
 def resident_menu(resident):
     return choices("What would you like to do?", [

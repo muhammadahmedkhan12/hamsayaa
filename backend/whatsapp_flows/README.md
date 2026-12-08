@@ -4,10 +4,10 @@ The resident can ask WhatsApp for the service menu, report an issue, request a v
 
 ## Deployment
 
-1. Apply migration `007_visitor_gate_access.sql` if it is still pending, then apply `008_whatsapp_amenity_reservations.sql`.
-2. In the existing WhatsApp Business Account, create a Flow using [visitor_gate_pass.json](visitor_gate_pass.json), validate it in Meta's Flow Builder and publish it. Set its ID as `WHATSAPP_GATE_PASS_FLOW_ID` in the backend. The static Flow needs no separate data endpoint. While the ID is unset, the gate pass opens as a text prompt and still offers confirmation buttons once the details are captured.
-3. Configure the existing Meta app secret for the signed webhook and confirm the backend's configured `WHATSAPP_GRAPH_VERSION` is supported by the Meta app.
-4. Smoke-test with a verified resident in WhatsApp. Confirm receiving complaint selections, a completed gate form, and an amenity confirmation, using a society with bookable facilities and a technician directory.
+1. Apply migrations `007_visitor_gate_access.sql` and `008_whatsapp_amenity_reservations.sql` if pending.
+2. Configure the Meta app secret for the signed webhook and confirm the configured `WHATSAPP_GRAPH_VERSION` is supported by the Meta app. Gate pass drafts use Upstash Redis.
+3. Smoke-test by asking for a gate pass from a verified resident. Tap **Request a pass**, enter the visitor name and last four CNIC digits, choose walk-in or enter the vehicle registration, choose validity, and tap **Confirm pass**. Verify and record admission in the gate dashboard. Also test complaint selections and an amenity confirmation with a configured facility.
+4. The resident pilot uses standard WhatsApp buttons and lists. The Flow JSON is retained as an inactive prototype and has no production configuration.
 
 ## Operating rules
 

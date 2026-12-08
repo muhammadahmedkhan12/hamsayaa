@@ -1,10 +1,9 @@
 from app.core.config import settings
 from app.db.supabase import db_service
 from app.services.complaint_booking import complaint_booking, unavailable
-from app.services.visitor_access import VisitorDetails, issue_pass
+from app.services.gate_chat import gate_menu, gate_text
 from app.services.amenity_booking import amenities_menu
-from app.services.resident_actions import gate_menu, resident_menu
-from app.services.whatsapp_choices import choices, selection_id
+from app.services.resident_actions import resident_menu
 import asyncio
 import random
 import logging
@@ -12,10 +11,8 @@ import re
 from datetime import datetime, timezone, timedelta
 import hashlib
 from time import monotonic
-from uuid import uuid4
 
 import httpx
-from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -161,12 +158,9 @@ plausibly in-scope but you can't parse clearly enough to act on.
 ====================================================================
 7. VISITOR PASSES
 ====================================================================
-Collect the visitor's full name, 13-digit CNIC, vehicle registration
-(or explicit confirmation they are walking in), and how long the pass
-should work from now. Accept durations from one hour to seven days.
-Read back the name, masked CNIC (last four digits), plate or walk-in,
-and duration. Ask for confirmation before issuing. Only acknowledge a
-generated code after the application has saved the pass.
+For visitor pass requests, open the visitor pass menu. The application
+collects the details and issues the code after confirmation. Never ask
+for a full government ID number in WhatsApp.
 
 ====================================================================
 8. DUES, BILLING & PAYMENT
@@ -1071,99 +1065,6 @@ class GeminiEngine:
             }
             return self._dispatch_response(res_payload, resident, caption or "[Irrelevant Image]")
 
-    def _handle_visitor_pass(self, action, resident, llm_data, draft_key, draft):
-        if not draft_key:
-            return {"status": "error", "reply_text": "Visitor pass requests are temporarily unavailable."}
-
-        if action == "prepare_visitor_pass":
-            plate = llm_data.get("vehicle_plate")
-            walk_in = llm_data.get("visitor_walk_in") is True
-            try:
-                if not plate and not walk_in:
-                    raise ValueError("Vehicle registration or walk-in is required")
-                details = VisitorDetails(
-                    visitor_name=llm_data.get("visitor_name"),
-                    visitor_cnic=llm_data.get("visitor_cnic"),
-                    vehicle_plate=None if walk_in else plate,
-                    validity_hours=llm_data.get("validity_hours"),
-                )
-            except (ValidationError, ValueError):
-                return {
-                    "status": "success",
-                    "reply_text": (
-                        "Please provide the visitor's full name, 13-digit CNIC, vehicle registration "
-                        "(or say walk-in), and validity from 1 hour to 7 days."
-                    ),
-                }
-            draft_id = uuid4().hex
-            try:
-                self.redis.set(draft_key, json.dumps({**details.model_dump(), "draft_id": draft_id}), ex=900)
-            except Exception:
-                logger.exception("Could not save visitor pass draft")
-                return {"status": "error", "reply_text": "I couldn't save the draft. Please try again."}
-            body = (
-                f"Confirm the visitor pass for *{details.visitor_name}*, "
-                f"CNIC ending in *{details.visitor_cnic.replace('-', '')[-4:]}*, "
-                f"*{details.vehicle_plate or 'Walk-in'}*, valid for *{details.validity_hours} hours*."
-            )
-            return {"status": "success", "intent": "visitor_pass_draft", **choices(body, [
-                (selection_id(resident["id"], "gate_confirm", draft_id), "Confirm pass"),
-                (selection_id(resident["id"], "gate_cancel", draft_id), "Discard draft"),
-            ], fallback=body + " Reply to confirm or send a correction.")}
-
-        try:
-            # Claim this exact draft once. Concurrent confirmations cannot issue multiple passes,
-            # and a correction that arrived after this turn started stays intact.
-            claimed = draft and self.redis.eval(
-                "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
-                keys=[draft_key], args=[draft],
-            )
-            if not claimed:
-                return {
-                    "status": "success",
-                    "reply_text": "There is no matching draft to confirm. Please request a new visitor pass if needed.",
-                }
-            if action == "cancel_visitor_pass_draft":
-                return {"status": "success", "reply_text": "Visitor pass draft discarded."}
-            details = VisitorDetails.model_validate_json(draft)
-            created = issue_pass(resident, details)
-        except Exception:
-            logger.exception("Could not complete WhatsApp visitor pass")
-            return {"status": "error", "reply_text": "I couldn't issue the pass. Please send a new request to retry."}
-
-        expiry = datetime.fromisoformat(created["valid_until"]).astimezone(timezone(timedelta(hours=5)))
-        code = created["pass_code"]
-        return {
-            "status": "success",
-            "intent": "visitor_pass",
-            "pass_code": code,
-            "reply_text": (
-                f"*Visitor pass issued for {details.visitor_name}*\n"
-                f"Gate code: *{code}*\n"
-                f"Vehicle: {details.vehicle_plate or 'Walk-in'}\n"
-                f"Valid until {expiry:%d %b %Y, %I:%M %p} PKT.\n\n"
-                "Share the code with your visitor. Ask them to bring their CNIC to the gate."
-            ),
-        }
-
-    def handle_gate_interaction(self, resident, action, args, fields=None):
-        key = f"visitor_pass_draft:{resident['society_id']}:{resident['id']}" if self.redis else None
-        if action == "gate_form":
-            fields = fields or {}
-            arrival = fields.get("arrival")
-            return self._handle_visitor_pass("prepare_visitor_pass", resident, {
-                "visitor_name": fields.get("visitor_name"),
-                "visitor_cnic": fields.get("visitor_cnic"),
-                "visitor_walk_in": arrival == "walk_in",
-                "vehicle_plate": fields.get("vehicle_plate") if arrival == "vehicle" else None,
-                "validity_hours": fields.get("validity_hours"),
-            }, key, None)
-        draft = self.redis.get(key) if key else None
-        if not draft or json.loads(draft).get("draft_id") != args[0]:
-            return {"reply_text": "This visitor pass draft expired or changed. Please open the latest request."}
-        intent = "issue_visitor_pass" if action == "gate_confirm" else "cancel_visitor_pass_draft"
-        return self._handle_visitor_pass(intent, resident, {}, key, draft)
-
     async def process_resident_message(
         self,
         resident: dict,
@@ -1183,6 +1084,13 @@ class GeminiEngine:
         building = resident.get("building", "Block A") if resident else "Block A"
         unit = resident.get("unit_number", "101") if resident else "101"
 
+        try:
+            gate_reply = await asyncio.to_thread(gate_text, self.redis, resident, message_text)
+            if gate_reply:
+                return gate_reply
+        except Exception:
+            logger.exception("Could not process gate pass conversation")
+
         draft = None
         try:
             draft = complaint_booking.load(resident)
@@ -1199,18 +1107,6 @@ class GeminiEngine:
 
         # 1. Hydrate Context from Supabase & Upstash Redis
         history_context = self._get_chat_history(phone)
-        pass_draft_key = None
-        pass_draft = None
-        pending_details = None
-        if self.redis and resident and resident.get("id") and resident.get("society_id"):
-            pass_draft_key = f"visitor_pass_draft:{resident['society_id']}:{resident['id']}"
-            try:
-                pass_draft = self.redis.get(pass_draft_key)
-                pending_details = VisitorDetails.model_validate_json(pass_draft) if pass_draft else None
-            except Exception:
-                pass_draft = None
-                logger.exception("Could not read visitor pass draft")
-        
         active_tickets_summary = ""
         recent_tickets = []
         open_tickets = []
@@ -1368,12 +1264,6 @@ class GeminiEngine:
             stage = "technician selection" if draft["resident_availability"] else "availability"
             full_prompt += f"COMPLAINT BOOKING IN PROGRESS: Waiting for {stage}.\n"
         
-        if pending_details:
-            full_prompt += (
-                "VISITOR PASS AWAITING CONFIRMATION: "
-                f"{pending_details.model_dump_json(exclude={'visitor_cnic'})}\n"
-            )
-
         full_prompt += f"NEW RESIDENT MESSAGE: \"{message_text}\"\n"
 
         structured_system_prompt = (
@@ -1383,18 +1273,13 @@ class GeminiEngine:
             "====================================================================\n"
             "You are the autonomous concierge brain. Analyze the resident's message and context, then return ONLY a JSON object with this schema:\n"
             "{\n"
-            "  \"action\": \"reply\" | \"create_complaint\" | \"close_complaints\" | \"open_gate_pass\" | \"book_amenity\" | \"resident_menu\" | \"prepare_visitor_pass\" | \"issue_visitor_pass\" | \"cancel_visitor_pass_draft\" | \"cast_poll_vote\" | \"complaint_availability\" | \"complaint_booking_help\",\n"
+            "  \"action\": \"reply\" | \"create_complaint\" | \"close_complaints\" | \"open_gate_pass\" | \"book_amenity\" | \"resident_menu\" | \"cast_poll_vote\" | \"complaint_availability\" | \"complaint_booking_help\",\n"
             "  \"complaint_category\": \"Water & Plumbing\" | \"Electrical & Power\" | \"Elevators & Lifts\" | \"Sanitation & Waste\" | \"Security & Parking\" | \"Emergency & Life Safety\" | \"General Maintenance & Repair\" | null,\n"
             "  \"complaint_description\": string | null,\n"
             "  \"service_role\": \"power_backup\" | \"grounds\" | null,\n"
             "  \"resident_availability\": string | null,\n"
             "  \"close_all\": boolean,\n"
             "  \"ticket_numbers\": list[string],\n"
-            "  \"visitor_name\": string | null,\n"
-            "  \"visitor_cnic\": string | null,\n"
-            "  \"vehicle_plate\": string | null,\n"
-            "  \"visitor_walk_in\": boolean,\n"
-            "  \"validity_hours\": integer | null,\n"
             "  \"poll_id\": string | null,\n"
             "  \"poll_option\": string | null,\n"
             "  \"reply_text\": string\n"
@@ -1402,8 +1287,7 @@ class GeminiEngine:
             "CRITICAL ACTION DISPATCH RULES:\n"
             "1. 'create_complaint': Select ONLY when the resident is explicitly reporting or filing a genuine new issue/maintenance fault for their unit or building. Do NOT select this if the resident is just asking about existing complaints or inquiring about status!\n"
             "2. 'close_complaints': Select when the resident wants to close/resolve/cancel their complaint(s). Set close_all=true if they want to close all/every ticket, or list specific ticket IDs in ticket_numbers.\n"
-            "3. Visitor passes: select 'prepare_visitor_pass' only once the resident provided name, CNIC, registration (or explicit walk-in), and duration. Convert days to hours (2 days = 48). Ask for missing fields using 'reply'. Prepare again if they correct any details. Select 'issue_visitor_pass' only when VISITOR PASS AWAITING CONFIRMATION is present and the latest message explicitly confirms that draft. Use 'cancel_visitor_pass_draft' if they decline or ask to discard it. Never guess values, reuse a previously issued pass, or generate a code yourself.\n"
-            "Use 'open_gate_pass' for an initial gate pass request without visitor details. If the resident already started supplying information in chat, continue collecting it in chat. Use 'book_amenity' for an explicit new facility reservation request and 'resident_menu' if they ask for the service menu or what they can do.\n"
+            "3. Select 'open_gate_pass' when the resident requests a new visitor pass. Use 'book_amenity' for an explicit facility reservation and 'resident_menu' if they ask for the service menu or what they can do.\n"
             "4. 'cast_poll_vote': Select when the resident is casting a vote OR changing/updating an existing vote for an OPEN / ACTIVE society poll.\n"
             "   - EXPIRED / CLOSED POLLS: If the resident attempts to vote on a CLOSED or EXPIRED poll (or if the timer has ended), do NOT select 'cast_poll_vote'. Select 'reply' and inform the resident politely that voting for this poll has closed because the deadline/timer has expired.\n"
             "   - TARGET POLL UUID: You MUST select the Poll UUID from the '>>> CURRENT ACTIVE/RELEVANT POLL' or the poll where they have [RESIDENT CURRENT VOTE: '...']. NEVER select any other open poll unless the resident explicitly mentions that other question title by name!\n"
@@ -1580,13 +1464,6 @@ class GeminiEngine:
                 "intent": "complaint_closed",
                 "reply_text": reply_text
             }
-            return self._dispatch_response(res_payload, resident, message_text)
-
-        # Action C: Prepare, confirm or discard a WhatsApp visitor pass
-        elif action in {"prepare_visitor_pass", "issue_visitor_pass", "cancel_visitor_pass_draft"}:
-            res_payload = self._handle_visitor_pass(
-                action, resident, llm_data, pass_draft_key, pass_draft
-            )
             return self._dispatch_response(res_payload, resident, message_text)
 
         # Action D: Cast Poll Vote

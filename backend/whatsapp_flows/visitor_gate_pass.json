@@ -22,9 +22,9 @@
               },
               {
                 "type": "TextInput",
-                "name": "visitor_cnic",
-                "label": "Visitor CNIC",
-                "helper-text": "Enter all 13 digits.",
+                "name": "cnic_last4",
+                "label": "CNIC last 4 digits",
+                "helper-text": "Enter only the last 4.",
                 "required": true
               },
               {
@@ -71,7 +71,7 @@
                   "name": "complete",
                   "payload": {
                     "visitor_name": "${form.visitor_name}",
-                    "visitor_cnic": "${form.visitor_cnic}",
+                    "cnic_last4": "${form.cnic_last4}",
                     "arrival": "${form.arrival}",
                     "vehicle_plate": "${form.vehicle_plate}",
                     "validity_hours": "${form.validity_hours}"
