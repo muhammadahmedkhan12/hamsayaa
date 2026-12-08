@@ -92,16 +92,13 @@ class WhatsAppVisitorPassTests(TestCase):
         return gate_selection(self.redis, self.resident, action, args)
 
     def test_vehicle_path_rejects_full_cnic_and_confirms_once(self):
-        self.text("Request a pass")
-        self.text("Test Guest")
-        retry = self.text("12345-1234567-1")
+        prompt = self.text("Request a pass")["reply_text"]
+        for label in ("Name:", "CNIC:", "Arrival:", "Validity:"):
+            self.assertIn(label, prompt)
+        retry = self.text("Name: Test Guest; CNIC: 12345-1234567-1; Arrival: xyz-678; Validity: 2 days")
         self.assertIn("only the last 4", retry["reply_text"])
         self.assertNotIn("12345", str(self.state))
-        arrival = self.text("5671")
-        plate_prompt = self.tap(self.option(arrival, "By vehicle"))
-        self.assertIn("vehicle registration", plate_prompt["reply_text"])
-        periods = self.text("xyz-678")
-        review = self.tap(self.option(periods, "2 days"))
+        review = self.text("Name: Test Guest; CNIC: 5671; Arrival: xyz-678; Validity: 2 days")
         self.assertIn("5671", review["reply_text"])
         self.assertIn("XYZ-678", review["reply_text"])
         confirm = self.option(review, "Confirm pass")
@@ -116,14 +113,12 @@ class WhatsAppVisitorPassTests(TestCase):
             self.assertEqual(details.validity_hours, 48)
             self.assertEqual(details.vehicle_plate, "XYZ-678")
 
-    def test_walk_in_text_fallback_cancels_and_rejects_stale_tap(self):
+    def test_walk_in_details_can_be_corrected_before_confirmation(self):
         self.text("Request a pass")
-        self.text("Walk In Guest")
-        arrival = self.text("9876")
-        stale = self.option(arrival, "Walk-in")
-        self.text("Walk-in")
-        review = self.text("4 hours")
+        first = self.text("Walk In Guest\n9876\nWalk-in\n4 hours")
+        stale = self.option(first, "Confirm pass")
+        review = self.text("Validity: 25 hours; Arrival: Walk-in; CNIC last 4: 9876; Name: Walk In Guest")
         self.assertIn("Walk-in", review["reply_text"])
-        self.assertIn("cancelled", self.text("Cancel")["reply_text"])
-        self.text("Request a pass")
+        self.assertIn("25 hours", review["reply_text"])
         self.assertIn("expired", self.tap(stale)["reply_text"])
+        self.assertIn("cancelled", self.text("Cancel")["reply_text"])
