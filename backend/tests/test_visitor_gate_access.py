@@ -1,13 +1,14 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.db.supabase import db_service
 from app.main import app
-from app.services.gate_chat import gate_selection, gate_text
+from app.services.gate_chat import gate_message, gate_selection, gate_text
 from app.services.whatsapp_choices import read_selection
 from app.services.visitor_access import VisitorDetails, issue_pass
 
@@ -122,3 +123,39 @@ class WhatsAppVisitorPassTests(TestCase):
         self.assertIn("25 hours", review["reply_text"])
         self.assertIn("expired", self.tap(stale)["reply_text"])
         self.assertIn("cancelled", self.text("Cancel")["reply_text"])
+
+
+    def test_natural_message_saves_partial_details_and_buttons_complete_pass(self):
+        generate = AsyncMock(return_value={"visitor_name": "Ali Khan", "cnic_last4": "0042"})
+        prompt = asyncio.run(gate_message(self.redis, self.resident, "Ali Khan aa rahe hain, CNIC ends in 0042", generate, opening=True))
+        self.assertIn("I saved the details", prompt["reply_text"])
+        self.assertNotIn("full name", prompt["reply_text"])
+        validity = self.tap(self.option(prompt, "Walk-in"))
+        review = self.tap(self.option(validity, "2 days"))
+        self.assertIn("Ali Khan", review["reply_text"])
+        self.assertIn("0042", review["reply_text"])
+        self.assertIn("2 days", review["reply_text"])
+        self.assertIn("Edit details", str(review["interactive"]))
+        generate.assert_awaited_once()
+
+    def test_correction_invalidates_old_confirmation_and_rejects_invented_details(self):
+        self.text("Request a pass")
+        review = self.text("Ali Khan\n0042\nWalk-in\n4 hours")
+        old = self.option(review, "Confirm pass")
+        self.tap(self.option(review, "Edit details"))
+        generate = AsyncMock(return_value={
+            "visitor_name": "Made Up", "cnic_last4": "9876", "validity_text": "two days", "validity_hours": 48,
+        })
+        corrected = asyncio.run(gate_message(self.redis, self.resident, "Actually keep it valid for two days", generate))
+        self.assertIn("Ali Khan", corrected["reply_text"])
+        self.assertIn("0042", corrected["reply_text"])
+        self.assertIn("2 days", corrected["reply_text"])
+        self.assertIn("expired", self.tap(old)["reply_text"])
+
+    def test_unrelated_request_falls_through_and_full_cnic_never_goes_to_model(self):
+        self.text("Request a pass")
+        generate = AsyncMock(return_value={"unrelated": True})
+        self.assertIsNone(asyncio.run(gate_message(self.redis, self.resident, "My kitchen is on fire", generate)))
+        warning = asyncio.run(gate_message(self.redis, self.resident, "CNIC 12345-1234567-1", generate))
+        self.assertIn("only the last 4", warning["reply_text"])
+        generate.assert_awaited_once()

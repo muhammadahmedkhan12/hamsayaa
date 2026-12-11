@@ -1,7 +1,7 @@
 from app.core.config import settings
 from app.db.supabase import db_service
 from app.services.complaint_booking import complaint_booking, unavailable
-from app.services.gate_chat import gate_menu, gate_text
+from app.services.gate_chat import FULL_CNIC, gate_menu, gate_message
 from app.services.amenity_booking import amenities_menu
 from app.services.resident_actions import resident_menu
 import asyncio
@@ -1085,12 +1085,13 @@ class GeminiEngine:
         unit = resident.get("unit_number", "101") if resident else "101"
 
         try:
-            gate_reply = await asyncio.to_thread(gate_text, self.redis, resident, message_text)
+            gate_reply = await gate_message(self.redis, resident, message_text, self._generate)
             if gate_reply:
                 return gate_reply
         except Exception:
             logger.exception("Could not process gate pass conversation")
 
+        message_text = FULL_CNIC.sub("[ID number removed]", message_text)
         draft = None
         try:
             draft = complaint_booking.load(resident)
@@ -1282,12 +1283,13 @@ class GeminiEngine:
             "  \"ticket_numbers\": list[string],\n"
             "  \"poll_id\": string | null,\n"
             "  \"poll_option\": string | null,\n"
+            "  \"gate_details_present\": boolean,\n"
             "  \"reply_text\": string\n"
             "}\n\n"
             "CRITICAL ACTION DISPATCH RULES:\n"
             "1. 'create_complaint': Select ONLY when the resident is explicitly reporting or filing a genuine new issue/maintenance fault for their unit or building. Do NOT select this if the resident is just asking about existing complaints or inquiring about status!\n"
             "2. 'close_complaints': Select when the resident wants to close/resolve/cancel their complaint(s). Set close_all=true if they want to close all/every ticket, or list specific ticket IDs in ticket_numbers.\n"
-            "3. Select 'open_gate_pass' when the resident requests a new visitor pass. Use 'book_amenity' for an explicit facility reservation and 'resident_menu' if they ask for the service menu or what they can do.\n"
+            "3. Select 'open_gate_pass' when the resident requests a new visitor pass. Set gate_details_present=true only if their latest message gives visitor details such as a name, arrival method, or duration. Use 'book_amenity' for an explicit facility reservation and 'resident_menu' if they ask for the service menu or what they can do.\n"
             "4. 'cast_poll_vote': Select when the resident is casting a vote OR changing/updating an existing vote for an OPEN / ACTIVE society poll.\n"
             "   - EXPIRED / CLOSED POLLS: If the resident attempts to vote on a CLOSED or EXPIRED poll (or if the timer has ended), do NOT select 'cast_poll_vote'. Select 'reply' and inform the resident politely that voting for this poll has closed because the deadline/timer has expired.\n"
             "   - TARGET POLL UUID: You MUST select the Poll UUID from the '>>> CURRENT ACTIVE/RELEVANT POLL' or the poll where they have [RESIDENT CURRENT VOTE: '...']. NEVER select any other open poll unless the resident explicitly mentions that other question title by name!\n"
@@ -1423,6 +1425,8 @@ class GeminiEngine:
         if resident and action in {"open_gate_pass", "book_amenity", "resident_menu"}:
             menu = {"open_gate_pass": gate_menu, "book_amenity": amenities_menu, "resident_menu": resident_menu}[action]
             try:
+                if action == "open_gate_pass" and llm_data.get("gate_details_present") is True:
+                    return await gate_message(self.redis, resident, message_text, self._generate, opening=True)
                 return self._dispatch_response(menu(resident), resident, message_text)
             except Exception:
                 logger.exception("Could not open WhatsApp menu")

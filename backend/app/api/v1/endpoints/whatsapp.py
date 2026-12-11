@@ -55,7 +55,7 @@ def handle_resident_interaction(resident, value):
     action, args = selection
     if action == "gate_menu":
         return gate_menu(resident)
-    if action in {"gate_start", "gate_arrival", "gate_duration", "gate_confirm", "gate_cancel"}:
+    if action in {"gate_start", "gate_arrival", "gate_duration", "gate_confirm", "gate_cancel", "gate_edit"}:
         return gate_selection(gemini_engine.redis, resident, action, args)
     if not db_service.client:
         return {"reply_text": "This service is temporarily unavailable. Please try again."}

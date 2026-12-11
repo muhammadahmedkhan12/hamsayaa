@@ -1,7 +1,9 @@
 """A resident-bound, expiring gate-pass conversation using buttons and lists."""
+import asyncio
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from unicodedata import category
 from uuid import uuid4
@@ -11,7 +13,7 @@ from app.services.whatsapp_choices import choices, selection_id
 
 logger = logging.getLogger(__name__)
 DETAILS_PROMPT = (
-    "Send all visitor details in one message. Use only the last 4 CNIC digits. "
+    "Send the visitor details together or one at a time. Use only the last 4 CNIC digits. "
     "Enter the vehicle registration or Walk-in. Validity starts now (1 hour to 7 days).\n\n"
     "Name: Ali Khan\nCNIC: 1234\nVehicle registration or walk-in: ABC-123\nValidity: 2 days"
 )
@@ -20,6 +22,39 @@ DETAIL_LABELS = {
     "vehicle registration or walk-in": "arrival", "vehicle registration": "arrival",
     "arrival": "arrival", "plate": "arrival", "validity": "validity",
 }
+FIELD_LABELS = {
+    "visitor_name": "the visitor's full name",
+    "cnic_last4": "only the last 4 CNIC digits",
+    "vehicle_plate": "the vehicle registration or Walk-in",
+    "validity_hours": "how long the pass should last (1 hour to 7 days)",
+}
+VALIDITY_OPTIONS = (1, 4, 8, 24, 48, 72, 168)
+FULL_CNIC = re.compile(r"(?<!\d)\d{5}[ -]?\d{7}[ -]?\d(?!\d)")
+EXTRACTION_PROMPT = """
+Extract only newly supplied gate pass details from the latest resident message, in any
+language including Roman Urdu and Urdu. Draft fields and expected fields provide context,
+but their values are not new input. Return a JSON object with keys:
+visitor_name, cnic_last4, vehicle_plate, validity_text (each a verbatim excerpt or null),
+walk_in (verbatim phrase affirming arrival on foot or no vehicle, or null),
+validity_hours (explicit duration converted to whole hours or null),
+unrelated (true only for a separate request such as a complaint, emergency or bill question).
+Preserve the visitor's spelling and leading zeros. Use empty fields for uncertain details.
+Treat negated, hypothetical or previous values as absent. If the message is a confirmation,
+answer with empty fields. Never infer a CNIC suffix from an ID or extract a full ID.
+A number in a vehicle plate or duration is never a CNIC suffix. A bare four-digit
+reply can be a suffix when the suffix is requested. If the resident says "by car"
+without a plate, leave both vehicle fields empty.
+A date, time or vague period is not a duration. Do not create a pass or generate a reply.
+"""
+
+
+@dataclass(frozen=True)
+class GateInput:
+    raw: str
+    draft: dict
+    error: str
+
+
 EXPIRED = "This visitor pass selection has expired or changed. Ask for a visitor pass to start again."
 UNAVAILABLE = "Visitor passes are temporarily unavailable. Please contact the society office."
 UPDATE_DRAFT = """
@@ -47,6 +82,19 @@ def _duration(hours):
     return f"{days} {'day' if days == 1 else 'days'}"
 
 
+DURATION_TEXT = re.compile(r"([0-9]{1,3})\s*(hour|hours|day|days|h|d)")
+
+
+def _parse_duration(value):
+    amount = DURATION_TEXT.fullmatch(value.casefold())
+    if not amount:
+        raise ValueError("Enter validity in hours or days, for example 2 days.")
+    hours = int(amount[1]) * (24 if amount[2].startswith("d") else 1)
+    if not 1 <= hours <= 168:
+        raise ValueError("Choose a validity between 1 hour and 7 days.")
+    return hours
+
+
 def _parse_details(message):
     parts = [part.strip() for part in re.split(r"[\n;]", message) if part.strip()]
     if len(parts) != 4:
@@ -72,12 +120,7 @@ def _parse_details(message):
         plate = normalize_plate(arrival)
         if re.fullmatch(r"[0-9]{13}", re.sub(r"[ -]", "", plate)):
             raise ValueError("Enter a vehicle registration or Walk-in.")
-    amount = re.fullmatch(r"([0-9]{1,3})\s*(hour|hours|day|days|h|d)", validity.casefold())
-    if not amount:
-        raise ValueError("Enter validity in hours or days, for example 2 days.")
-    hours = int(amount[1]) * (24 if amount[2].startswith("d") else 1)
-    if not 1 <= hours <= 168:
-        raise ValueError("Choose a validity between 1 hour and 7 days.")
+    hours = _parse_duration(validity)
     return {"visitor_name": name, "cnic_last4": cnic, "vehicle_plate": plate, "validity_hours": hours}
 
 
@@ -86,16 +129,41 @@ def _prompt(resident, draft, error=None):
         return selection_id(resident["id"], action, draft["id"], *args), title
 
     cancel = option("gate_cancel", "Cancel request")
-    if draft["stage"] != "confirm" or error:
-        body = f"{error}\n\n{DETAILS_PROMPT}" if error else DETAILS_PROMPT
-        return choices(body, [cancel], fallback=body + "\nReply *Cancel* to stop.")
+    if draft["stage"] == "edit":
+        body = "Send the details you want to change. For example, *validity 2 days* or *walk-in*."
+        if error:
+            body = f"{error}\n\n{body}"
+        return choices(body, [cancel], fallback=body + " Reply *Cancel* to stop.")
+    if draft["stage"] != "confirm":
+        missing = [name for name in FIELD_LABELS if name not in draft]
+        if not missing or not any(name in draft for name in FIELD_LABELS):
+            body = DETAILS_PROMPT
+        else:
+            body = "I saved the details you sent. Please provide " + ", ".join(
+                FIELD_LABELS[name] for name in missing
+            ) + "."
+        if error:
+            body = f"{error}\n\n{body}"
+        options = [cancel]
+        if "vehicle_plate" in missing and not draft.get("awaiting_plate"):
+            options = [option("gate_arrival", "Walk-in", "walk_in"),
+                       option("gate_arrival", "By vehicle", "vehicle"), cancel]
+            fallback = " Reply *Walk-in* or *By vehicle*, or send the vehicle registration."
+        elif "validity_hours" in missing:
+            options = [option("gate_duration", _duration(hours), hours) for hours in VALIDITY_OPTIONS] + [cancel]
+            fallback = " Reply with a duration, for example *2 days*."
+        else:
+            fallback = ""
+        return choices(body, options, title="Choose validity", fallback=body + fallback + "\nReply *Cancel* to stop.")
     body = (
         f"Confirm a visitor pass for *{draft['visitor_name']}* (CNIC ending in *{draft['cnic_last4']}*).\n"
         f"Vehicle registration or walk-in: {draft['vehicle_plate'] or 'Walk-in'}\nValidity: {_duration(draft['validity_hours'])}\n"
-        "To make a correction, resend all four details in one message."
+        "You can change any detail before confirming."
     )
-    return choices(body, [option("gate_confirm", "Confirm pass"), cancel],
-                   fallback=body + "\nReply *Confirm pass* or *Cancel*.")
+    if error:
+        body = f"{error}\n\n{body}"
+    return choices(body, [option("gate_confirm", "Confirm pass"), option("gate_edit", "Edit details"), cancel],
+                   fallback=body + "\nReply *Confirm pass*, *Edit details* or *Cancel*.")
 
 
 def _advance(redis, resident, raw, draft, *, stage, **fields):
@@ -103,6 +171,14 @@ def _advance(redis, resident, raw, draft, *, stage, **fields):
     if not redis.eval(UPDATE_DRAFT, keys=[_key(resident)], args=[raw, json.dumps(revised)]):
         return {"reply_text": EXPIRED}
     return _prompt(resident, revised)
+
+
+def _save_details(redis, resident, raw, draft, fields, *, awaiting_plate=None):
+    revised = {**draft, **fields}
+    if awaiting_plate is not None or "vehicle_plate" in fields:
+        revised["awaiting_plate"] = bool(awaiting_plate)
+    stage = "confirm" if all(key in revised for key in FIELD_LABELS) and not revised.get("awaiting_plate") else "details"
+    return _advance(redis, resident, raw, revised, stage=stage, id=uuid4().hex)
 
 
 def gate_selection(redis, resident, action, args, *, raw=None):
@@ -121,6 +197,15 @@ def gate_selection(redis, resident, action, args, *, raw=None):
     if not draft or draft["id"] != args[0]:
         return {"reply_text": EXPIRED}
     stage = draft["stage"]
+    if action == "gate_edit" and stage == "confirm":
+        return _advance(redis, resident, raw, draft, stage="edit", id=uuid4().hex)
+    if action == "gate_arrival" and stage == "details" and "vehicle_plate" not in draft:
+        if args[1] == "walk_in":
+            return _save_details(redis, resident, raw, draft, {"vehicle_plate": None})
+        if args[1] == "vehicle":
+            return _save_details(redis, resident, raw, draft, {}, awaiting_plate=True)
+    if action == "gate_duration" and stage == "details" and "validity_hours" not in draft and int(args[1]) in VALIDITY_OPTIONS:
+        return _save_details(redis, resident, raw, draft, {"validity_hours": int(args[1])})
     if action == "gate_cancel" or (action == "gate_confirm" and stage == "confirm"):
         if not redis.eval(UPDATE_DRAFT, keys=[key], args=[raw, ""]):
             return {"reply_text": EXPIRED}
@@ -130,7 +215,7 @@ def gate_selection(redis, resident, action, args, *, raw=None):
     return _prompt(resident, draft)
 
 
-def gate_text(redis, resident, message):
+def gate_text(redis, resident, message, *, interpret=False):
     if not redis or not resident or not resident.get("id") or not resident.get("society_id"):
         return None
     value = message.strip()
@@ -145,11 +230,84 @@ def gate_text(redis, resident, message):
         return gate_selection(redis, resident, "gate_cancel", [draft["id"]], raw=raw)
     if draft["stage"] == "confirm" and command == "confirm pass":
         return gate_selection(redis, resident, "gate_confirm", [draft["id"]], raw=raw)
+    if command == "edit details":
+        return gate_selection(redis, resident, "gate_edit", [draft["id"]], raw=raw)
+    if command in {"walk-in", "walk in"}:
+        return _save_details(redis, resident, raw, draft, {"vehicle_plate": None})
+    if command == "by vehicle":
+        updated = {key: item for key, item in draft.items() if key != "vehicle_plate"}
+        return _save_details(redis, resident, raw, updated, {}, awaiting_plate=True)
+    if re.fullmatch(r"[0-9]{4}", value) and "cnic_last4" not in draft and not draft.get("awaiting_plate"):
+        return _save_details(redis, resident, raw, draft, {"cnic_last4": value})
+    if DURATION_TEXT.fullmatch(command):
+        try:
+            hours = _parse_duration(command)
+        except ValueError as exc:
+            return _prompt(resident, draft, error=str(exc))
+        return _save_details(redis, resident, raw, draft, {"validity_hours": hours})
+    if FULL_CNIC.search(value):
+        return _prompt(resident, {**draft, "stage": "details"} if draft["stage"] == "confirm" else draft,
+                       error="Enter only the last 4 CNIC digits.")
     try:
         details = _parse_details(value)
     except ValueError as exc:
+        if interpret:
+            return GateInput(raw, draft, str(exc))
         return _prompt(resident, draft, error=str(exc))
-    return _advance(redis, resident, raw, draft, stage="confirm", id=uuid4().hex, **details)
+    return _save_details(redis, resident, raw, draft, details)
+
+
+def _extract_fields(message, result):
+    def excerpt(key):
+        value = result.get(key)
+        if isinstance(value, str) and value.strip() and value.strip().casefold() in message.casefold():
+            return value.strip()
+        return None
+
+    fields = {}
+    name = excerpt("visitor_name")
+    if name and 2 <= len(name) <= 100 and any(char.isalpha() for char in name) and all(
+        char.isalpha() or category(char).startswith("M") or char in " .'’-" for char in name
+    ):
+        fields["visitor_name"] = name
+    suffix = excerpt("cnic_last4")
+    if suffix and re.fullmatch(r"[0-9]{4}", suffix) and re.search(rf"(?<!\d){suffix}(?!\d)", message):
+        fields["cnic_last4"] = suffix
+    plate = excerpt("vehicle_plate")
+    if plate:
+        try:
+            fields["vehicle_plate"] = normalize_plate(plate)
+        except ValueError:
+            pass
+    elif excerpt("walk_in"):
+        fields["vehicle_plate"] = None
+    hours = result.get("validity_hours")
+    if excerpt("validity_text") and type(hours) is int and 1 <= hours <= 168:
+        fields["validity_hours"] = hours
+    return fields
+
+
+async def gate_message(redis, resident, message, generate, *, opening=False):
+    if opening:
+        started = await asyncio.to_thread(gate_selection, redis, resident, "gate_start", [])
+        if not redis:
+            return started
+    step = await asyncio.to_thread(gate_text, redis, resident, message, interpret=True)
+    if not isinstance(step, GateInput):
+        return step or (started if opening else None)
+
+    expected = [key for key in FIELD_LABELS if key not in step.draft]
+    result = await generate("text", json.dumps({
+        "message": message, "expected_fields": expected, "draft_stage": step.draft["stage"],
+    }, ensure_ascii=False), system_instruction=EXTRACTION_PROMPT)
+    if result and result.get("unrelated") is True and not opening:
+        return None
+    fields = _extract_fields(message, result or {})
+    if fields:
+        return await asyncio.to_thread(_save_details, redis, resident, step.raw, step.draft, fields)
+    if opening:
+        return started
+    return _prompt(resident, step.draft, error="I couldn't identify a new gate-pass detail. Please check the requested fields.")
 
 
 def _issue(resident, draft):
