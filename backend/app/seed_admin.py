@@ -10,10 +10,10 @@ backend_dir = Path(__file__).resolve().parent.parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
+from app.core.config import DEFAULT_SOCIETY_ID
 from app.db.supabase import db_service
 from app.core.auth_utils import hash_password
 
-DEFAULT_SOCIETY_ID = "d3b07384-d113-4c4e-9c8e-aa98350d1234"
 DEFAULT_EMAIL = "admin@hamsayaa.com"
 DEFAULT_PASSWORD = "admin123"
 DEFAULT_NAME = "System Administrator"

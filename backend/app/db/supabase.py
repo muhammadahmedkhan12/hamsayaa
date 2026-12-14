@@ -3,7 +3,7 @@ import re
 import uuid
 import json
 from supabase import create_client, Client
-from app.core.config import settings
+from app.core.config import DEFAULT_SOCIETY_ID, settings
 import logging
 
 logger = logging.getLogger(__name__)
@@ -941,7 +941,7 @@ class DatabaseService:
     _fallback_admins = [
         {
             "id": "a0000000-0000-0000-0000-000000000001",
-            "society_id": "d3b07384-d113-4c4e-9c8e-aa98350d1234",
+            "society_id": DEFAULT_SOCIETY_ID,
             "name": "System Administrator",
             "email": "admin@hamsayaa.com",
             "password_hash": "$2b$12$Omn7SWvWw.p6Dt4uzltBYuoYO1ceYHMtw9e6u1gx30N7VDuQ57gie",

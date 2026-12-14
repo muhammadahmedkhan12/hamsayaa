@@ -44,6 +44,68 @@ class VisitorGateTests(TestCase):
             with self.subTest(change=change), self.assertRaises(ValidationError):
                 VisitorDetails(**{**DETAILS, **change})
 
+    def test_verify_walk_in_with_bootstrap_admin_is_society_scoped(self):
+        from app.api.v1.endpoints.residents import DEFAULT_SOCIETY_ID
+
+        now = datetime.now(timezone.utc)
+        row = {
+            "id": "test-pass", "society_id": DEFAULT_SOCIETY_ID, "pass_code": "004821",
+            "visitor_name": "Test Guest", "visitor_cnic": "Ending 1234", "vehicle_plate": None,
+            "revoked_at": None, "valid_from": (now - timedelta(minutes=1)).isoformat(),
+            "valid_until": (now + timedelta(hours=1)).isoformat(),
+        }
+        query = Mock()
+        filters = {}
+        query.select.return_value = query
+        query.eq.side_effect = lambda key, value: filters.update({key: value}) or query
+        query.order.return_value = query
+        query.limit.return_value = query
+
+        def execute():
+            self.assertEqual(set(filters), {"society_id", "pass_code"})
+            matches = all(row[key] == value for key, value in filters.items())
+            filters.clear()
+            return Mock(data=[row] if matches else [])
+
+        query.execute.side_effect = execute
+        admin = db_service._fallback_admins[0]
+        client = TestClient(app)
+        with (
+            patch.object(db_service, "_has_admins_table", False),
+            patch.object(db_service, "client", Mock(table=Mock(return_value=query))),
+            patch("app.api.v1.endpoints.auth.decode_access_token", return_value={"sub": admin["id"]}),
+        ):
+            def verify(code, expected):
+                response = client.post(
+                    "/api/v1/visitor-passes/verify", json={"pass_code": code},
+                    headers={"Authorization": "Bearer test"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["status"], expected)
+                self.assertEqual("pass_details" in response.json(), expected == "valid")
+
+            verify("004821", "valid")
+            verify("004822", "invalid")
+            with patch.dict(row, society_id="other-society"):
+                verify("004821", "invalid")
+            with patch.dict(row, revoked_at=now.isoformat()):
+                verify("004821", "cancelled")
+            with patch.dict(row, valid_until=now.isoformat()):
+                verify("004821", "expired")
+
+    def test_new_gate_admin_inherits_authenticated_society(self):
+        from app.api.v1.endpoints.auth import create_admin, AdminCreateRequest
+
+        body = AdminCreateRequest(name="Test Admin", email="test@example.com", password="test-only")
+        with (
+            patch("app.api.v1.endpoints.auth._get_current_admin", return_value={"society_id": "sample"}),
+            patch("app.api.v1.endpoints.auth.hash_password", return_value="test"),
+            patch.object(db_service, "get_admin_by_email", return_value=None),
+            patch.object(db_service, "create_admin", side_effect=lambda data: data),
+        ):
+            result = asyncio.run(create_admin(body, Mock()))
+            self.assertEqual(result["admin"]["society_id"], "sample")
+
     def test_gate_endpoints_require_authentication_and_camera_route_is_gone(self):
         client = TestClient(app)
         self.assertEqual(client.get("/api/v1/vehicles/logs").status_code, 401)

@@ -7,7 +7,12 @@ import logging
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-DEFAULT_SOCIETY_ID = "d3b07384-d113-4c4e-9c8e-aa98350d1234"
+
+def _admin_society(request: Request, requested: str | None) -> str:
+    society_id = _get_current_admin(request).get("society_id")
+    if not society_id or (requested is not None and requested != society_id):
+        raise HTTPException(status_code=403, detail="Invalid admin society")
+    return society_id
 
 
 class LoginRequest(BaseModel):
@@ -87,17 +92,17 @@ async def get_current_admin(request: Request):
 
 
 @router.get("/admins")
-async def list_admins(request: Request, society_id: str = DEFAULT_SOCIETY_ID):
+async def list_admins(request: Request, society_id: str | None = None):
     """List all admin users for a society."""
-    _get_current_admin(request)  # Require auth
+    society_id = _admin_society(request, society_id)
     admins = db_service.get_admins(society_id)
     return {"status": "success", "admins": admins}
 
 
 @router.post("/admins")
-async def create_admin(body: AdminCreateRequest, request: Request, society_id: str = DEFAULT_SOCIETY_ID):
+async def create_admin(body: AdminCreateRequest, request: Request, society_id: str | None = None):
     """Create a new admin user."""
-    _get_current_admin(request)  # Require auth
+    society_id = _admin_society(request, society_id)
 
     # Check for duplicate email
     existing = db_service.get_admin_by_email(body.email)
@@ -125,7 +130,7 @@ async def create_admin(body: AdminCreateRequest, request: Request, society_id: s
 @router.patch("/admins/{admin_id}")
 async def update_admin(admin_id: str, body: AdminUpdateRequest, request: Request):
     """Update an existing admin user."""
-    _get_current_admin(request)  # Require auth
+    society_id = _admin_society(request, society_id)
 
     update_data = {}
     if body.name is not None:

@@ -1,6 +1,8 @@
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Lakeview bootstrap data only. Authenticated gate requests use the admin record.
+DEFAULT_SOCIETY_ID = "a1b2c3d4-e5f6-7890-abcd-111111111111"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash")
 

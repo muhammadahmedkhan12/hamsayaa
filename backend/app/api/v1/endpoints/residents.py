@@ -5,13 +5,12 @@ import csv
 import io
 import re
 import logging
+from app.core.config import DEFAULT_SOCIETY_ID
 from app.db.supabase import db_service
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-DEFAULT_SOCIETY_ID = "a1b2c3d4-e5f6-7890-abcd-111111111111"  # Lakeview Apartments
 
 def normalize_phone_number(raw_phone: str) -> str:
     """
