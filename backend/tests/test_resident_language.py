@@ -133,3 +133,52 @@ class ResidentLanguageTests(TestCase):
         self.assertIn("Rs. 14,500", answer)
         self.assertIn("2026-12-31", answer)
         self.assertNotIn("Please reply", answer)
+
+    def test_text_and_voice_requests_open_the_signed_menu(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.api.v1.endpoints import whatsapp as wa
+        from app.services import gemini
+        resident = {"id": "demo", "society_id": "test", "name": "Test", "phone_number": "+88899"}
+        send = AsyncMock(return_value={"status": "success"})
+        with (
+            patch.object(wa.db_service, "get_resident_by_phone", return_value=resident),
+            patch.object(wa.db_service, "upload_voice_note", return_value=None),
+            patch.object(wa.gemini_engine, "redis", None),
+            patch.object(wa.gemini_engine, "client", Mock()),
+            patch.object(gemini, "USING_NEW_GENAI", True),
+            patch.object(wa.gemini_engine, "_generate", new_callable=AsyncMock) as ai,
+            patch.object(wa.whatsapp_service, "download_media", AsyncMock(return_value=b"sample")),
+            patch.object(wa.whatsapp_service, "send_interactive_message", send),
+        ):
+            for kind, message, label in [
+                ("text", "mujhy kaam hai", "Sahulatein dekhein"),
+                ("audio", "مجھے کام ہے۔", "Sahulatein dekhein"),
+                ("text", "مجھے کام ہے", "سہولتیں دیکھیں"),
+                ("audio", "مجھے کام ہے۔", "سہولتیں دیکھیں"),
+                ("text", "I need help", "View services"),
+            ]:
+                send.reset_mock()
+                ai.return_value = message
+                audio = kind == "audio"
+                asyncio.run(wa.process_inbound_message("msg", "88899", kind, "" if audio else message,
+                                                       "sample" if audio else None))
+                send.assert_awaited_once()
+                menu = send.call_args.args[1]["action"]
+                self.assertEqual(menu["button"], label)
+                self.assertEqual(read_selection("demo", menu["sections"][0]["rows"][0]["id"]), ("gate_menu", []))
+            self.assertEqual([c.args[0] for c in ai.await_args_list], ["audio", "audio"])
+
+    def test_request_boundaries(self):
+        from app.services.resident_routing import service_request
+        for message in ("میرے پاس پانی نہیں ہے", "cancel gate pass", "gate pass for Ali 1234",
+                        "gate pass not working", "گیٹ پر آگ لگی ہے", "vote 2", "pay my dues",
+                        "مجھے کام ہے پانی نہیں آ رہا"):
+            self.assertIsNone(service_request(message))
+        for message, service in [
+            ("میری شکایات", "complaints"), ("mera bill status", "dues"),
+            ("ووٹنگ", "polls"), ("سہولت بک کرنی ہے", "amenities"), ("menu dikhao", "menu"),
+            ("مجھے گیٹ پاس چاہیے", "gate"), ("Mjy gatepass bna do", "gate"),
+            ("I need a visitor pass", "gate"), ("mujhe aik kaam hai", "menu"),
+        ]:
+            self.assertEqual(service_request(message), service)

@@ -15,6 +15,7 @@ SWITCH = {
     "roman urdu": "roman", "roman urdu mein": "roman", "رومن اردو": "roman",
 }
 ROMAN = frozenset("""
+    mjy mujhy mujay kaam madad bna bnao bnado bnana chahiay chahiyay dikha dekhna dekhni baqaya sahulat shikayatein
     aaj abhi aoa apna apne apni assalam assalamualaikum aur ayega badlein bana banado
     banao banayein band banwana bata batain batao batayein bhai bhej bhejo bijli bta btao
     chaheye chahie chahiye chahiyye chahta chahti chahye chaiye darkhwast dein den dikhao
@@ -42,6 +43,8 @@ def detect(text, previous="en", *, voice=False):
     roman = sum(word in ROMAN for word in words)
     english = sum(word in ENGLISH for word in words)
     # A name, registration, amount or an English menu label is not a language switch.
+    if clean in {"main menu", "show menu", "english menu"}:
+        return "en"
     script = bool(re.search(r"[ؠ-يٮ-ۓ]", clean))
     if script or (roman and roman >= english - int("please" in words)):
         if voice:

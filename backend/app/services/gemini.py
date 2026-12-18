@@ -5,6 +5,7 @@ from app.services.resident_language import LANGUAGES, preference, render
 from app.services.gate_chat import FULL_CNIC, gate_menu, gate_message
 from app.services.amenity_booking import amenities_menu
 from app.services.resident_actions import resident_menu
+from app.services.resident_routing import open_service, service_request
 import asyncio
 import random
 import logging
@@ -1080,15 +1081,23 @@ class GeminiEngine:
         diagnostics: dict | None = None,
     ) -> dict:
         """
-        Pure LLM-First Resident Message Processing.
-        All inbound resident messages are analyzed and reasoned over by Gemini.
-        Zero hardcoded keyword arrays or regex gates.
-        If Gemini is unavailable across all candidate models, sends a clean service-busy notification.
+        Open explicit service menus locally. Keep the conversational pipeline
+        for visitor details, complaint reports and other free-form messages.
         """
         phone = resident.get("phone_number", "") if resident else ""
         name = resident.get("name", "Resident") if resident else "Resident"
         building = resident.get("building", "Block A") if resident else "Block A"
         unit = resident.get("unit_number", "101") if resident else "101"
+
+        if resident and resident.get("id") and resident.get("society_id"):
+            service = service_request(message_text)
+            if service:
+                try:
+                    result = await asyncio.to_thread(open_service, resident, service)
+                    return self._dispatch_response(result, resident, message_text)
+                except Exception:
+                    logger.exception("Could not open requested resident service")
+                    return {"reply_text": "This service is temporarily unavailable. Please try again."}
 
         try:
             gate_reply = await gate_message(self.redis, resident, message_text, self._generate)
@@ -1314,6 +1323,13 @@ class GeminiEngine:
             "13. If waiting for technician selection and the resident is trying to choose or asking about their choices, select 'complaint_booking_help'. The server accepts the displayed number or exact name. Do not choose for them. If the resident asks about an unrelated topic while a draft is pending, handle it normally. Prioritize active emergencies in either stage."
         )
 
+        structured_system_prompt += (
+            "\nChoose the same action in every language. For a general request for help without "
+            "a specific problem, such as 'مجھے کام ہے' or 'mujhy kaam hai', select resident_menu. "
+            "For 'کیا آپ گیٹ پاس بنا سکتے ہیں؟' select open_gate_pass. For 'کلب ہاؤس بک کرنا ہے' "
+            "select book_amenity. For a new fault like 'پانی نہیں آ رہا' select create_complaint. "
+            "Never invent buttons or pass codes in reply_text."
+        )
         language = (resident or {}).get("_language")
         if language in LANGUAGES:
             structured_system_prompt += (
