@@ -31,11 +31,11 @@ class GeminiRoutingTests(IsolatedAsyncioTestCase):
     async def test_failed_model_is_skipped_on_the_next_request(self):
         missing = RuntimeError()
         missing.code = 404
-        self.generate.side_effect = [missing, SimpleNamespace(text='{"action":"reply"}'), SimpleNamespace(text="hello")]
+        self.generate.side_effect = [missing, SimpleNamespace(text='{"action":"reply"}'), SimpleNamespace(text='{"spoken_language":"en","transcript":"hello"}')]
         diagnostics = {}
         with patch.object(settings, "GEMINI_MODEL", "gemini-3.6-flash"):
             self.assertEqual(await self.engine._generate("text", "Hello", diagnostics=diagnostics), {"action": "reply"})
-            self.assertEqual(await self.engine._generate("audio", ["audio"]), "hello")
+            self.assertEqual(await self.engine._generate("audio", ["audio"]), {"spoken_language": "en", "transcript": "hello"})
         self.assertEqual(diagnostics["model"], "gemini-3.5-flash-lite")
         self.assertGreaterEqual(diagnostics["latency_ms"], 0)
         self.assertEqual(diagnostics["attempts"][0]["status"], 404)
@@ -61,3 +61,14 @@ class GeminiRoutingTests(IsolatedAsyncioTestCase):
             self.assertEqual(await self.engine._generate("image", ["image"]), {"image_type": "irrelevant"})
             self.assertEqual(await self.engine._generate("text", "Hello"), {"action": "reply"})
         self.assertEqual(self.generate.call_args.kwargs["model"], "gemini-3.1-flash-lite")
+
+    async def test_audio_requires_spoken_language_and_nonempty_transcript(self):
+        self.generate.side_effect = [
+            SimpleNamespace(text='{"transcript":"I need help"}'),
+            SimpleNamespace(text='{"spoken_language":"unknown","transcript":" "}'),
+            SimpleNamespace(text='{"spoken_language":"ur","transcript":"مجھے کام ہے"}'),
+        ]
+        result = await self.engine._generate("audio", ["sample"])
+        self.assertEqual(result["spoken_language"], "ur")
+        self.assertEqual(self.generate.call_count, 3)
+        self.assertIsNotNone(self.generate.call_args.kwargs["config"].response_schema)

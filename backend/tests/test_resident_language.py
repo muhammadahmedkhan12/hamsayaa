@@ -104,7 +104,7 @@ class ResidentLanguageTests(TestCase):
 
         engine = Mock()
         engine.redis = None
-        engine._generate = AsyncMock(return_value="پانی نہیں آ رہا")
+        engine._generate = AsyncMock(return_value={"spoken_language": "ur", "transcript": "پانی نہیں آ رہا"})
         engine.process_resident_message = AsyncMock(return_value={"reply_text": "OK"})
         with (
             patch.object(gemini, "USING_NEW_GENAI", True),
@@ -152,14 +152,16 @@ class ResidentLanguageTests(TestCase):
             patch.object(wa.whatsapp_service, "send_interactive_message", send),
         ):
             for kind, message, label in [
+                ("audio", "I need help", "Sahulatein dekhein"),
                 ("text", "mujhy kaam hai", "Sahulatein dekhein"),
                 ("audio", "مجھے کام ہے۔", "Sahulatein dekhein"),
                 ("text", "مجھے کام ہے", "سہولتیں دیکھیں"),
                 ("audio", "مجھے کام ہے۔", "سہولتیں دیکھیں"),
+                ("audio", "I need help", "سہولتیں دیکھیں"),
                 ("text", "I need help", "View services"),
             ]:
                 send.reset_mock()
-                ai.return_value = message
+                ai.return_value = {"spoken_language": "ur", "transcript": message}
                 audio = kind == "audio"
                 asyncio.run(wa.process_inbound_message("msg", "88899", kind, "" if audio else message,
                                                        "sample" if audio else None))
@@ -167,7 +169,7 @@ class ResidentLanguageTests(TestCase):
                 menu = send.call_args.args[1]["action"]
                 self.assertEqual(menu["button"], label)
                 self.assertEqual(read_selection("demo", menu["sections"][0]["rows"][0]["id"]), ("gate_menu", []))
-            self.assertEqual([c.args[0] for c in ai.await_args_list], ["audio", "audio"])
+            self.assertEqual([c.args[0] for c in ai.await_args_list], ["audio"] * 4)
 
     def test_request_boundaries(self):
         from app.services.resident_routing import service_request
@@ -182,3 +184,15 @@ class ResidentLanguageTests(TestCase):
             ("I need a visitor pass", "gate"), ("mujhe aik kaam hai", "menu"),
         ]:
             self.assertEqual(service_request(message), service)
+
+    def test_spoken_language_is_independent_of_transcript(self):
+        redis = Mock()
+        store = {}
+        redis.get.side_effect = store.get
+        redis.set.side_effect = store.__setitem__
+        self.assertEqual(_preference(redis, "75001", "I need help", True, "ur"), "roman")
+        self.assertEqual(_preference(redis, "75001", "", False), "roman")
+        self.assertEqual(_preference(redis, "75001", "اردو", False), "ur")
+        self.assertEqual(_preference(redis, "75001", "I need a gate pass", True, "ur"), "ur")
+        self.assertEqual(_preference(redis, "75001", "0042", True, "unknown"), "ur")
+        self.assertEqual(_preference(redis, "75001", "I need help", True, "en"), "en")

@@ -35,10 +35,15 @@ ENGLISH = frozenset("""
 """.split())
 
 
-def detect(text, previous="en", *, voice=False):
+def detect(text, previous="en", *, voice=False, spoken_language=None):
     clean = " ".join((text or "").casefold().strip(" .!?؟").split())
     if clean in SWITCH:
         return SWITCH[clean]
+    # A transcription can use English wording even when the speaker used Urdu.
+    if voice and spoken_language == "ur":
+        return "ur" if previous == "ur" else "roman"
+    if voice and spoken_language == "en":
+        return "en"
     words = re.findall(r"[a-z']+", clean)
     roman = sum(word in ROMAN for word in words)
     english = sum(word in ENGLISH for word in words)
@@ -60,10 +65,10 @@ def _cache(key):
     return {}
 
 
-def _preference(redis, phone, text, voice):
+def _preference(redis, phone, text, voice, spoken_language=None):
     number = re.sub(r"\D", "", phone or "")
     if not number:
-        return detect(text, voice=voice)
+        return detect(text, voice=voice, spoken_language=spoken_language)
     key = "wa:language:" + hashlib.sha256(number.encode()).hexdigest()
     cached = _cache(key)
     old = cached.get("language", "en")
@@ -76,7 +81,7 @@ def _preference(redis, phone, text, voice):
                 old = stored
         except Exception:
             logger.warning("Language store unavailable, using local preference")
-    new = detect(text, old, voice=voice)
+    new = detect(text, old, voice=voice, spoken_language=spoken_language)
     cached["language"] = new
     if redis is not None and text and (new != old or text.strip().casefold() in SWITCH):
         try:
@@ -86,8 +91,8 @@ def _preference(redis, phone, text, voice):
     return new
 
 
-async def preference(redis, phone, text="", *, voice=False):
-    return await asyncio.to_thread(_preference, redis, phone, text, voice)
+async def preference(redis, phone, text="", *, voice=False, spoken_language=None):
+    return await asyncio.to_thread(_preference, redis, phone, text, voice, spoken_language)
 
 
 def _pick(pair, lang):
