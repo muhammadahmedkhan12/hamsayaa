@@ -110,7 +110,7 @@ class ComplaintBookingTests(IsolatedAsyncioTestCase):
 
     async def test_voice_starts_the_same_booking_with_original_audio(self):
         self.gemini.models.generate_content.side_effect = [
-            SimpleNamespace(text="My tap is leaking"),
+            SimpleNamespace(text=json.dumps({"spoken_language": "en", "transcript": "My tap is leaking"})),
             SimpleNamespace(text=json.dumps({
                 "action": "create_complaint", "complaint_category": "Water & Plumbing",
             })),
