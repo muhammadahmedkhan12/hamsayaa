@@ -5,6 +5,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from app.services.resident_language import notification
 from app.db.supabase import db_service
 from app.services.whatsapp import whatsapp_service
 from app.api.v1.endpoints.whatsapp import redis_client
@@ -139,7 +140,7 @@ async def _broadcast_poll_whatsapp(
         )
 
         try:
-            dispatch_res = await whatsapp_service.send_text_message(phone, formatted_msg)
+            dispatch_res = await whatsapp_service.send_text_message(phone, await notification(phone, formatted_msg))
             if dispatch_res.get("status") != "error":
                 sent_count += 1
                 if redis_client:

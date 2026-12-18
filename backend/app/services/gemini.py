@@ -1,6 +1,7 @@
 from app.core.config import settings
 from app.db.supabase import db_service
 from app.services.complaint_booking import complaint_booking, unavailable
+from app.services.resident_language import LANGUAGES, preference, render
 from app.services.gate_chat import FULL_CNIC, gate_menu, gate_message
 from app.services.amenity_booking import amenities_menu
 from app.services.resident_actions import resident_menu
@@ -395,7 +396,7 @@ class GeminiEngine:
     def _dispatch_response(self, payload: dict, resident: dict, user_text: str) -> dict:
         if resident and payload.get("reply_text"):
             phone = resident.get("phone_number", "")
-            self._save_chat_history(phone, user_text, payload["reply_text"])
+            self._save_chat_history(phone, user_text, render(payload["reply_text"], resident.get("_language", "en")))
         return payload
 
     def get_active_poll_session(self, phone: str) -> str | None:
@@ -593,6 +594,11 @@ class GeminiEngine:
 
         if not transcribed_text:
             return {"status": "error", "reply_text": "I couldn't transcribe your voice note. Please try again or type your message."}
+
+        if resident:
+            resident["_language"] = await preference(
+                self.redis, resident.get("phone_number"), transcribed_text, voice=True
+            )
 
         # Upload audio recording to Supabase Storage for permanent admin playback
         filename = f"{resident.get('id', 'guest')}_{random.randint(10000, 99999)}.ogg"
@@ -1307,6 +1313,13 @@ class GeminiEngine:
             "12. If the booking is waiting for availability and the latest message gives a usable day/date and time or time window in any supported language, select 'complaint_availability' and copy the availability verbatim from that message. Never use earlier messages or guess. If it is an incomplete availability reply, select 'complaint_booking_help'.\n"
             "13. If waiting for technician selection and the resident is trying to choose or asking about their choices, select 'complaint_booking_help'. The server accepts the displayed number or exact name. Do not choose for them. If the resident asks about an unrelated topic while a draft is pending, handle it normally. Prioritize active emergencies in either stage."
         )
+
+        language = (resident or {}).get("_language")
+        if language in LANGUAGES:
+            structured_system_prompt += (
+                f"\nWrite reply_text in {LANGUAGES[language]}. This overrides earlier language instructions. "
+                "Keep schema keys, codes, names, action values and quoted user data unchanged."
+            )
 
         # 3. Invoke the Gemini model cascade.
         llm_data = await self._generate(

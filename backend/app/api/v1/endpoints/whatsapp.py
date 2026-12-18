@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Request, HTTPException, Query, Response, status, BackgroundTasks
 from app.core.config import settings
+from app.services.resident_language import SWITCH, localize, preference
 from app.core.security import verify_whatsapp_signature
 from app.db.supabase import db_service
 from app.services.gemini import gemini_engine
@@ -117,7 +118,16 @@ async def process_inbound_message(
             print(f"--> DOWNLOADING {msg_type.upper()} MEDIA {media_id}...")
             media_bytes = await whatsapp_service.download_media(media_id)
 
-        if msg_type == "interactive":
+        # Never infer a language from signed IDs or bare media.
+        language = await preference(
+            gemini_engine.redis, formatted_phone,
+            message_text if msg_type in {"text", "image"} else "",
+        )
+        if language != "en" or msg_type in {"audio", "voice"}:
+            resident = {**resident, "_language": language}
+        if msg_type == "text" and message_text.strip().casefold() in SWITCH:
+            ai_response = resident_menu(resident)
+        elif msg_type == "interactive":
             try:
                 ai_response = await asyncio.to_thread(
                     handle_resident_interaction, resident, message_text
@@ -145,6 +155,7 @@ async def process_inbound_message(
                 failed_attempts=0
             )
 
+        ai_response = localize(ai_response, resident.get("_language", language))
         reply_text = ai_response.get("reply_text", "Thank you for contacting Hamsayaa Society Concierge.")
 
         interactive = ai_response.get("interactive")

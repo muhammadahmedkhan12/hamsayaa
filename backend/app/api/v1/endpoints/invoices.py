@@ -7,6 +7,7 @@ import logging
 import csv
 import io
 
+from app.services.resident_language import notification
 from app.db.supabase import db_service
 from app.services.whatsapp import whatsapp_service
 from app.api.v1.endpoints.whatsapp import redis_client
@@ -288,7 +289,7 @@ async def generate_cycle_invoices(
                 )
 
             try:
-                dispatch_res = await whatsapp_service.send_text_message(phone, voucher_msg)
+                dispatch_res = await whatsapp_service.send_text_message(phone, await notification(phone, voucher_msg))
                 if dispatch_res.get("status") != "error":
                     whatsapp_sent += 1
                     set_delivery_status(inv_id, "delivered")
@@ -383,7 +384,7 @@ async def retry_failed_vouchers(
         )
 
         try:
-            dispatch_res = await whatsapp_service.send_text_message(phone, voucher_msg)
+            dispatch_res = await whatsapp_service.send_text_message(phone, await notification(phone, voucher_msg))
             if dispatch_res.get("status") != "error":
                 retried_count += 1
                 set_delivery_status(inv_id, "delivered")
@@ -458,7 +459,7 @@ async def resend_single_voucher(
         )
 
     try:
-        dispatch_res = await whatsapp_service.send_text_message(phone, voucher_msg)
+        dispatch_res = await whatsapp_service.send_text_message(phone, await notification(phone, voucher_msg))
         if dispatch_res.get("status") != "error":
             set_delivery_status(invoice_id, "delivered")
             return {
@@ -549,7 +550,7 @@ async def verify_invoice_receipt(invoice_id: str, payload: ReceiptVerifyRequest)
                     f"• *Balance Due:* PKR 0\n\n"
                     f"Thank you for your prompt clearance of society maintenance dues!"
                 )
-                await whatsapp_service.send_text_message(phone, approval_msg)
+                await whatsapp_service.send_text_message(phone, await notification(phone, approval_msg))
     except Exception as e:
         logger.warning(f"Failed to dispatch verification confirmation WhatsApp: {e}")
 

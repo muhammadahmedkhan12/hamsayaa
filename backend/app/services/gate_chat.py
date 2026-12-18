@@ -18,6 +18,9 @@ DETAILS_PROMPT = (
     "Name: Ali Khan\nCNIC: 1234\nVehicle registration or walk-in: ABC-123\nValidity: 2 days"
 )
 DETAIL_LABELS = {
+    "naam": "name", "نام": "name", "شناختی کارڈ": "cnic",
+    "gaari ka number ya paidal": "arrival", "گاڑی کا نمبر یا پیدل": "arrival",
+    "muddat": "validity", "مدت": "validity",
     "name": "name", "cnic": "cnic", "cnic last 4": "cnic",
     "vehicle registration or walk-in": "arrival", "vehicle registration": "arrival",
     "arrival": "arrival", "plate": "arrival", "validity": "validity",
@@ -82,14 +85,14 @@ def _duration(hours):
     return f"{days} {'day' if days == 1 else 'days'}"
 
 
-DURATION_TEXT = re.compile(r"([0-9]{1,3})\s*(hour|hours|day|days|h|d)")
+DURATION_TEXT = re.compile(r"([0-9]{1,3})\s*(hour|hours|day|days|h|d|din|دن|ghanta|ghante|گھنٹے|گھنٹہ)")
 
 
 def _parse_duration(value):
     amount = DURATION_TEXT.fullmatch(value.casefold())
     if not amount:
         raise ValueError("Enter validity in hours or days, for example 2 days.")
-    hours = int(amount[1]) * (24 if amount[2].startswith("d") else 1)
+    hours = int(amount[1]) * (24 if amount[2].startswith(("d", "دن")) else 1)
     if not 1 <= hours <= 168:
         raise ValueError("Choose a validity between 1 hour and 7 days.")
     return hours
@@ -116,7 +119,7 @@ def _parse_details(message):
     if not re.fullmatch(r"[0-9]{4}", cnic):
         raise ValueError("Enter only the last 4 CNIC digits.")
     plate = None
-    if arrival.casefold() not in {"walk-in", "walk in"}:
+    if arrival.casefold() not in {"walk-in", "walk in", "paidal", "پیدل"}:
         plate = normalize_plate(arrival)
         if re.fullmatch(r"[0-9]{13}", re.sub(r"[ -]", "", plate)):
             raise ValueError("Enter a vehicle registration or Walk-in.")
@@ -218,8 +221,14 @@ def gate_selection(redis, resident, action, args, *, raw=None):
 def gate_text(redis, resident, message, *, interpret=False):
     if not redis or not resident or not resident.get("id") or not resident.get("society_id"):
         return None
-    value = message.strip()
-    command = value.casefold()
+    value = message.strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    command = {
+        "paidal": "walk-in", "پیدل": "walk-in", "gaari mein": "by vehicle", "گاڑی میں": "by vehicle",
+        "pass banayein": "request a pass", "پاس بنائیں": "request a pass",
+        "mansookh karein": "cancel", "منسوخ کریں": "cancel",
+        "pass ki tasdeeq": "confirm pass", "پاس کی تصدیق": "confirm pass",
+        "tafseel badlein": "edit details", "تفصیل بدلیں": "edit details",
+    }.get(value.casefold(), value.casefold())
     if command == "request a pass":
         return gate_selection(redis, resident, "gate_start", [])
     raw = redis.get(_key(resident))

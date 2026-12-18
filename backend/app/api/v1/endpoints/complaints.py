@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from typing import Optional
+from app.services.resident_language import notification
 from app.db.supabase import db_service
 from app.services.whatsapp import whatsapp_service
 
@@ -62,7 +63,7 @@ async def update_complaint_status(complaint_id: str, payload: ComplaintStatusUpd
         )
 
         try:
-            await whatsapp_service.send_text_message(phone, resolution_msg)
+            await whatsapp_service.send_text_message(phone, await notification(phone, resolution_msg))
             print(f"--> [WhatsApp] Sent resolution notification to {name} ({phone}) for {ticket_num}")
         except Exception as e:
             print(f"--> [WhatsApp] Failed to send resolution notification: {e}")
