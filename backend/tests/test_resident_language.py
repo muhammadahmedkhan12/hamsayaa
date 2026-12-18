@@ -96,3 +96,40 @@ class ResidentLanguageTests(TestCase):
             self.assertEqual(send.call_args.args[1]["action"]["button"], "Sahulatein dekhein")
             asyncio.run(wa.process_inbound_message("fourth", "123456", "text", "English", None))
             self.assertEqual(send.call_args.args[1]["action"]["button"], "View services")
+
+    def test_voice_preference_reaches_assistant(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.services import gemini
+
+        engine = Mock()
+        engine.redis = None
+        engine._generate = AsyncMock(return_value="پانی نہیں آ رہا")
+        engine.process_resident_message = AsyncMock(return_value={"reply_text": "OK"})
+        with (
+            patch.object(gemini, "USING_NEW_GENAI", True),
+            patch.object(gemini.db_service, "upload_voice_note", return_value=None),
+        ):
+            for phone, preferred in (("+7201", "roman"), ("+7202", "ur")):
+                if preferred == "ur":
+                    _preference(None, phone, "Urdu", False)
+                resident = {"phone_number": phone}
+                asyncio.run(gemini.GeminiEngine.transcribe_and_process_audio(engine, resident, b"sample"))
+                self.assertEqual(engine.process_resident_message.call_args.args[0]["_language"], preferred)
+
+    def test_outbound_voucher_uses_saved_preference_and_preserves_account(self):
+        import asyncio
+        from app.services.resident_language import notification
+        message = (
+            "🧾 *MONTHLY MAINTENANCE VOUCHER*\n"
+            "*TOTAL DUE:* *Rs. 14,500*\n*DUE DATE:* 2026-12-31\n\n"
+            "*Society Bank Account:*\nAccount 001234\nVisitor pass\n\n"
+            "_Please reply here with a photo/screenshot of your payment receipt once transferred._"
+        )
+        with patch("app.db.supabase._redis_client", Mock(get=Mock(return_value="ur"))):
+            answer = asyncio.run(notification("12345", message))
+        self.assertIn("ماہانہ", answer)
+        self.assertIn("Account 001234\nVisitor pass", answer)
+        self.assertIn("Rs. 14,500", answer)
+        self.assertIn("2026-12-31", answer)
+        self.assertNotIn("Please reply", answer)

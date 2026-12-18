@@ -2,6 +2,12 @@
 import re
 
 COPY = {
+    "I could not process the image because the image payload was empty.": ("Tasveer nahi mili. Dobara bhejein.", "تصویر نہیں ملی۔ دوبارہ بھیجیں۔"),
+    "Thank you for contacting Hamsayaa Society Concierge.": ("Hamsayaa se rabta karne ka shukriya.", "ہمسایہ سے رابطہ کرنے کا شکریہ۔"),
+    "Morning": ("Subah", "صبح"),
+    "Afternoon": ("Dopahar", "دوپہر"),
+    "Evening": ("Shaam", "شام"),
+    "Night": ("Raat", "رات"),
     "What would you like to do?": ("Aap kya karna chahte hain?", "آپ کیا کرنا چاہتے ہیں؟"),
     "View services": ("Sahulatein dekhein", "سہولتیں دیکھیں"),
     "Visitor pass": ("Mehman ka pass", "مہمان کا پاس"),
@@ -141,7 +147,7 @@ COPY = {
     "Your vote could not be recorded. Please try again.": ("Vote darj nahi hua. Dobara koshish karein.", "ووٹ درج نہیں ہوا۔ دوبارہ کوشش کریں۔"),
     "Your vote could not be recorded. Please choose an option from an open poll.": ("Vote darj nahi hua. Jaari poll se intikhab karein.", "ووٹ درج نہیں ہوا۔ جاری پول سے انتخاب کریں۔"),
     "I could not process the voice note because the audio payload was empty.": ("Awaaz nahi mili. Voice note dobara bhejein.", "آواز نہیں ملی۔ وائس نوٹ دوبارہ بھیجیں۔"),
-    "You already have a complaint in progress. Reply *cancel* to start over.": ("Shikayat par kaam jaari hai. Naye sire se shuru karne ke liye *cancel* likhein.", "شکایت پر کام جاری ہے۔ دوبارہ شروع کرنے کے لیے *cancel* لکھیں۔"),
+    "You already have a complaint in progress. Reply *cancel* to start over.": ("Shikayat par kaam jaari hai. Naye sire se shuru karne ke liye *Mansookh karein* likhein.", "شکایت پر کام جاری ہے۔ دوبارہ شروع کرنے کے لیے *منسوخ کریں* لکھیں۔"),
     "You can also reply with the technician's name.": ("Technician ka naam bhi bhej sakte hain.", "ٹیکنیشن کا نام بھی بھیج سکتے ہیں۔"),
     "More than one employee has that name. Please reply with the number.": ("Is naam ke kai log hain. Number bhejein.", "اس نام کے کئی لوگ ہیں۔ نمبر بھیجیں۔"),
     "The selected technician is no longer in the matching directory list.": ("Yeh technician ab fehrist mein nahi hai.", "یہ ٹیکنیشن اب فہرست میں نہیں ہے۔"),

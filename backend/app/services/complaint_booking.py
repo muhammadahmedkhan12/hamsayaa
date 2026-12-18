@@ -188,12 +188,12 @@ class ComplaintBooking:
 
     def handle_selection(self, resident: dict, draft: dict, message: str) -> dict | None:
         answer = message.strip().casefold().rstrip(".!?")
-        if answer == "cancel":
+        if answer in {"cancel", "mansookh karein", "منسوخ کریں"}:
             rows = db_service.client.table("complaint_drafts").delete().eq("id", draft["id"]).execute().data
             return _reply("Your complaint draft was cancelled." if rows else "This complaint draft is no longer active.")
         if not draft["resident_availability"]:
             return None
-        if answer == "list":
+        if answer in {"list", "fehrist", "فہرست"}:
             return self._refresh_options(draft)
         options = draft["technician_options"]
         number = re.fullmatch(r"(?:option\s+)?(\d{1,9})", answer)

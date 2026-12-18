@@ -14,8 +14,24 @@ SWITCH = {
     "urdu": "ur", "اردو": "ur", "urdu mein": "ur", "اردو میں": "ur",
     "roman urdu": "roman", "roman urdu mein": "roman", "رومن اردو": "roman",
 }
-ROMAN = set("apna apne apni salam assalam aoa hanji kardo krdo banado bta dein chahie karwana karwani dikhayen chahye chahiyye bhai kidhar chahta chahti kahan hogi hogaya hua kab ayega kab tak kab hai kitne bata dein masla darkhwast mansookh tasdeeq tafseel badlein paidal mujhe mujhay mjhe mjhy mera meri mere hamara hamari hamain humein humara humari muje hai hain hy ha hein tha thi hoon hun han ji nahi nahin nhi nai kya kia ka ki ke ko kaise kese kaisay mein mai main kab kahan kis kyun kyu krna karna karni krni karo kro kar karen karein karain karwa dein den batao batain batayein btao chahiye chahye chaiye chaheye banayein bana banao banwana bhej bhejo dikhao dikhayein wala wali walay hua hui gaya gya gayi raha rahi rahe abhi tak ho se aur par pani paani bijli kharab band shikayat mehman mehmaan gaari gari kitna kitni salam assalamualaikum shukriya kal aaj subah shaam".split())
-ENGLISH = set("i me my need want where when how can could would the please show send check an is are not isn't working what what's why book report request need create help dues balance hello thanks thank change open have haven't hasn't still paid received see give tell get issue for fix there was".split())
+ROMAN = frozenset("""
+    aaj abhi aoa apna apne apni assalam assalamualaikum aur ayega badlein bana banado
+    banao banayein band banwana bata batain batao batayein bhai bhej bhejo bijli bta btao
+    chaheye chahie chahiye chahiyye chahta chahti chahye chaiye darkhwast dein den dikhao
+    dikhayein dikhayen gaari gari gaya gayi gya ha hai hain hamain hamara hamari han
+    hanji hein ho hogaya hogi hoon hua hui humara humari humein hun hy ji ka kab kahan
+    kaisay kaise kal kar karain kardo karein karen karna karni karo karwa karwana karwani
+    ke kese kharab ki kia kidhar kis kitna kitne kitni ko krdo krna krni kro kya kyu kyun
+    mai main mansookh masla mehmaan mehman mein mera mere meri mjhe mjhy muje mujhay
+    mujhe nahi nahin nai nhi paani paidal pani par raha rahe rahi salam se shaam shikayat
+    shukriya subah tafseel tak tasdeeq tha thi wala walay wali
+""".split())
+ENGLISH = frozenset("""
+    an are balance book can change check could create dues fix for get give hasn't have
+    haven't hello help how i is isn't issue me my need not open paid please received
+    report request see send show still tell thank thanks the there want was what what's
+    when where why working would
+""".split())
 
 
 def detect(text, previous="en", *, voice=False):
@@ -27,11 +43,11 @@ def detect(text, previous="en", *, voice=False):
     english = sum(word in ENGLISH for word in words)
     # A name, registration, amount or an English menu label is not a language switch.
     script = bool(re.search(r"[ؠ-يٮ-ۓ]", clean))
-    if script or (roman and roman >= english):
+    if script or (roman and roman >= english - int("please" in words)):
         if voice:
             return "ur" if previous == "ur" else "roman"
         return "ur" if script else "roman"
-    if (english and not (roman and english == roman + 1 and "please" in words)) or clean in {"hi", "good morning", "good evening"}:
+    if english or clean in {"hi", "good morning", "good evening"}:
         return "en"
     return previous
 
@@ -118,6 +134,11 @@ def render(text, lang):
         start = lines.index("❓ *Question:*") + 1
         end = next(i for i, line in enumerate(lines) if line.startswith("⏳ *Voting Deadline:*"))
         return "\n".join(line if start <= i < end and line != "📋 *Options:*" else translate(line, lang)
+                         for i, line in enumerate(lines))
+    # Account instructions are maintained by the society and must stay verbatim.
+    if "*Society Bank Account:*" in lines:
+        idx = lines.index("*Society Bank Account:*")
+        return "\n".join(translate(line, lang) if i <= idx or i == len(lines) - 1 else line
                          for i, line in enumerate(lines))
     return "\n".join(translate(line, lang) for line in lines)
 
