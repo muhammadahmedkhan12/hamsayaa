@@ -14,8 +14,8 @@ SWITCH = {
     "urdu": "ur", "اردو": "ur", "urdu mein": "ur", "اردو میں": "ur",
     "roman urdu": "roman", "roman urdu mein": "roman", "رومن اردو": "roman",
 }
-ROMAN = set("mujhe mujhay mjhe mjhy mera meri mere hamara hamari hamain humein humara humari muje hai hain hy ha hein tha thi hoon hun han ji nahi nahin nhi nai kya kia ka ki ke ko kaise kese kaisay mein mai main kab kahan kis kyun kyu krna karna karni krni karo kro kar karen karein karain karwa dein den batao batain batayein btao chahiye chahye chaiye chaheye banayein bana banao banwana bhej bhejo dikhao dikhayein wala wali walay hua hui gaya gya gayi raha rahi rahe abhi tak ho se aur par per pani paani bijli kharab band shikayat mehman mehmaan gaari gari kitna kitni salam assalamualaikum shukriya kal aaj subah shaam".split())
-ENGLISH = set("i me my need want where when how can could would the please show send check an is are not isn't working what what's why book report request need create help hello thanks thank change open have haven't hasn't still paid received see give tell get issue for fix there was".split())
+ROMAN = set("apna apne apni salam assalam aoa hanji kardo krdo banado bta dein chahie karwana karwani dikhayen chahye chahiyye bhai kidhar chahta chahti kahan hogi hogaya hua kab ayega kab tak kab hai kitne bata dein masla darkhwast mansookh tasdeeq tafseel badlein paidal mujhe mujhay mjhe mjhy mera meri mere hamara hamari hamain humein humara humari muje hai hain hy ha hein tha thi hoon hun han ji nahi nahin nhi nai kya kia ka ki ke ko kaise kese kaisay mein mai main kab kahan kis kyun kyu krna karna karni krni karo kro kar karen karein karain karwa dein den batao batain batayein btao chahiye chahye chaiye chaheye banayein bana banao banwana bhej bhejo dikhao dikhayein wala wali walay hua hui gaya gya gayi raha rahi rahe abhi tak ho se aur par pani paani bijli kharab band shikayat mehman mehmaan gaari gari kitna kitni salam assalamualaikum shukriya kal aaj subah shaam".split())
+ENGLISH = set("i me my need want where when how can could would the please show send check an is are not isn't working what what's why book report request need create help dues balance hello thanks thank change open have haven't hasn't still paid received see give tell get issue for fix there was".split())
 
 
 def detect(text, previous="en", *, voice=False):
@@ -31,7 +31,7 @@ def detect(text, previous="en", *, voice=False):
         if voice:
             return "ur" if previous == "ur" else "roman"
         return "ur" if script else "roman"
-    if english or clean in {"hi", "good morning", "good evening"}:
+    if (english and not (roman and english == roman + 1 and "please" in words)) or clean in {"hi", "good morning", "good evening"}:
         return "en"
     return previous
 
@@ -112,7 +112,14 @@ def render(text, lang):
         text = text.split("\n\n_(", 1)[0]
     for before, pair in FALLBACKS:
         text = text.replace(before, "\n" + _pick(pair, lang))
-    return "\n".join(translate(line, lang) for line in text.split("\n"))
+    lines = text.split("\n")
+    # Preserve administrator-written poll questions and options as supplied.
+    if text.startswith("🗳️ *COMMUNITY POLL:") and "❓ *Question:*" in lines and "⏳ *Voting Deadline:*" in text:
+        start = lines.index("❓ *Question:*") + 1
+        end = next(i for i, line in enumerate(lines) if line.startswith("⏳ *Voting Deadline:*"))
+        return "\n".join(line if start <= i < end and line != "📋 *Options:*" else translate(line, lang)
+                         for i, line in enumerate(lines))
+    return "\n".join(translate(line, lang) for line in lines)
 
 
 def localize(payload, lang):
@@ -136,7 +143,11 @@ def localize(payload, lang):
         menu["body"]["text"] = render(menu["body"]["text"], lang)[:1024]
     for row in rows:
         kind = row["id"].split(":", 1)[0]
-        if kind not in {"poll_vote", "poll_options", "technician", "complaint_detail", "amenity_details"}:
+        if kind == "poll_options" and poll:
+            row["title"] = translate(row["title"], lang)[:24]
+        elif kind not in {"poll_vote", "poll_options", "technician", "complaint_detail", "amenity_details"} and not (
+            kind == "amenity_days" and "description" in row
+        ):
             row["title"] = translate(row["title"], lang)[:20 if "buttons" in action else 24]
         if row.get("description") and kind in {"availability", "complaint_detail", "technician"}:
             row["description"] = render(row["description"], lang)[:72]

@@ -70,3 +70,29 @@ class ResidentLanguageTests(TestCase):
             self.assertIn("Rs. 12,450", msg)
             self.assertIn("00123", msg)
             self.assertNotIn("TOTAL AMOUNT", msg)
+
+    def test_inbound_menu_and_signed_tap(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.api.v1.endpoints import whatsapp as wa
+        store = {}
+        redis = Mock()
+        redis.get.side_effect = store.get
+        redis.set.side_effect = store.__setitem__
+        resident = {"id": "demo", "name": "Test", "phone_number": "+123456"}
+        send = AsyncMock(return_value={"status": "success"})
+        with (
+            patch.object(wa.db_service, "get_resident_by_phone", return_value=resident),
+            patch.object(wa.gemini_engine, "redis", redis),
+            patch.object(wa.whatsapp_service, "send_interactive_message", send),
+        ):
+            asyncio.run(wa.process_inbound_message("first", "123456", "text", "اردو", None))
+            menu = send.call_args.args[1]
+            first = menu["action"]["sections"][0]["rows"][0]
+            self.assertEqual(first["title"], "مہمان کا پاس")
+            asyncio.run(wa.process_inbound_message("second", "123456", "interactive", first["id"], None))
+            self.assertEqual(send.call_args.args[1]["action"]["buttons"][0]["reply"]["title"], "پاس بنائیں")
+            asyncio.run(wa.process_inbound_message("third", "123456", "text", "Roman Urdu", None))
+            self.assertEqual(send.call_args.args[1]["action"]["button"], "Sahulatein dekhein")
+            asyncio.run(wa.process_inbound_message("fourth", "123456", "text", "English", None))
+            self.assertEqual(send.call_args.args[1]["action"]["button"], "View services")
